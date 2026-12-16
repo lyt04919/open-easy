@@ -1038,11 +1038,17 @@ function setupIpc() {
   }
 
   function localLaunchConfig(project, plan) {
-    const port = plan.launchPorts.frontendPort ?? plan.launchPorts.backendPort;
+    const expectedPort = plan.launchPorts.frontendPort ?? plan.launchPorts.backendPort;
+    // With a definite side in a partially overridden stack, keep the frontend
+    // as the entry point instead of accepting the first healthy backend URL.
+    const frontendEntryPort = plan.envPortOverride && plan.activeRoles.length > 1 && expectedPort
+      ? plan.bindings.find(({ role }) => role === 'frontend')?.port : undefined;
+    const port = frontendEntryPort ?? expectedPort;
     const saved = localEndpoint(project.frontendUrl);
     const bindingUrl = port ? projectPortUrl(saved?.url || '', port) : '';
-    const envProbeUrls = plan.envPortOverride ? plan.bindings.map(({ port }) => projectPortUrl(saved?.url || '', port)) : [];
-    return { ...project, bindingUrl, envProbeUrls, bindings: plan.bindings, configuredPorts: plan.configuredPorts, launchPorts: plan.launchPorts };
+    const envProbeUrls = plan.envPortOverride && !frontendEntryPort
+      ? plan.bindings.map(({ port }) => projectPortUrl(saved?.url || '', port)) : [];
+    return { ...project, bindingUrl, frontendEntryPort, envProbeUrls, bindings: plan.bindings, configuredPorts: plan.configuredPorts, launchPorts: plan.launchPorts };
   }
 
   function browserEndpoint(saved, port, fallback = '') {
@@ -1088,6 +1094,7 @@ function setupIpc() {
 
   async function waitForDevProcessReady({ id, cwd, command, composePath, fallbackUrl, config = {}, env, launchPorts, configuredPorts, watchOverride, onFailure }) {
     const configured = localEndpoint(config.healthCheckUrl || config.bindingUrl);
+    const frontendEntry = config.frontendEntryPort ? localEndpoint(config.bindingUrl) : null;
     const background = config.processMode === 'background';
     const started = performance.now();
     let detectedUrl = '';
@@ -1098,6 +1105,7 @@ function setupIpc() {
       beforeSpawn: () => checkStart(id),
       onLog: (chunk) => pushProjectLogChunk(id, composePath, chunk),
       onUrlDetected: (detected) => {
+        if (frontendEntry && detected.port !== frontendEntry.port) return;
         detectedUrl = detected.url;
         detectedPort = detected.port;
         sendStartProgress(id, 'health_probe', `已捕获服务入口 ${detected.url}`);
@@ -1165,6 +1173,11 @@ function setupIpc() {
           } else if (await healthy(target.url)) {
             owned = await devProcessManager.ownsListener(id, (await checkPortConflict(target.port, target.host)).pids);
           }
+          // An explicit backend health check is still required, but is not a
+          // substitute for an owned frontend listener in a partial override.
+          if (owned && frontendEntry && target.port !== frontendEntry.port) {
+            owned = await devProcessManager.ownsListener(id, (await checkPortConflict(frontendEntry.port, frontendEntry.host)).pids);
+          }
           const latest = devProcessManager.getStatus(id);
           if (performance.now() < deadline && owned && current() && latest.running && (background ? latest.exit?.code === 0 : !latest.exit)) {
             publish('ready');
@@ -1179,7 +1192,8 @@ function setupIpc() {
               detectedUrl = target.url;
               detectedPort = target.port;
             }
-            const url = fallbackUrl && !localEndpoint(fallbackUrl) ? fallbackUrl : detectedUrl || fallbackUrl;
+            const url = config.frontendEntryPort || (fallbackUrl && !localEndpoint(fallbackUrl))
+              ? fallbackUrl : detectedUrl || fallbackUrl;
             if (handedOff && current() && store.getSettings().autoLaunchBrowser !== false && isAllowedExternalUrl(url, 'web')) {
               shell.openExternal(url).catch(() => {});
             }
@@ -1252,13 +1266,14 @@ function setupIpc() {
       let ready = false;
       let durationMs = 0;
       const savedUrl = project.frontendUrl || targetUrl;
-      let resolvedOpenUrl = browserEndpoint(savedUrl, ports.port, ports.frontendUrl);
-      if (!docker && localPlan.envPortOverride && !ports.port && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
+      const entryPort = docker ? ports.port : localConfig.frontendEntryPort ?? ports.port;
+      let resolvedOpenUrl = browserEndpoint(savedUrl, entryPort, ports.frontendUrl);
+      if (!docker && localPlan.envPortOverride && !entryPort && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
       const localOpenUrl = ({ ready, detectedUrl }) => {
         if (!resolvedOpenUrl) return localPlan.envPortOverride && !ready ? '' : detectedUrl || '';
         const expected = localEndpoint(resolvedOpenUrl);
         const observed = localEndpoint(detectedUrl);
-        return ready && localPlan.envPortOverride && !project.healthCheckUrl &&
+        return ready && localConfig.envProbeUrls.length && !project.healthCheckUrl &&
           expected && observed && (expected.port !== observed.port || expected.host !== observed.host)
           ? detectedUrl : resolvedOpenUrl;
       };
@@ -1285,7 +1300,7 @@ function setupIpc() {
           return {
             success: true, mode,
             ready: current.readiness === 'probing' ? false : current.readiness === 'ready' ? true : null,
-            detectedUrl: current.detectedUrl || resolvedOpenUrl
+            detectedUrl: localConfig.frontendEntryPort ? resolvedOpenUrl : current.detectedUrl || resolvedOpenUrl
           };
         }
       }

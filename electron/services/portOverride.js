@@ -116,7 +116,7 @@ export function planLocalLaunch(project = {}, detected = project) {
   const launchPorts = { frontendPort: null, backendPort: null };
   const configuredPorts = { ...launchPorts };
   const bindings = [];
-  const envOverrideBindings = [];
+  const envOverrideRoles = new Set();
   for (const role of activeRoles) {
     const suffix = rolePort[role];
     const custom = portNumber(project[`custom${suffix}`]);
@@ -148,15 +148,17 @@ export function planLocalLaunch(project = {}, detected = project) {
     const binding = { port, role, source: detected.portSources?.[role] || 'local', overridable: support !== 'unsupported' };
     const lowConfidence = !envOverride && port === base && /^(?:Go|Rust) 默认$/.test(detected.portSources?.[role] || '');
     if (port && !lowConfidence) bindings.push(binding);
-    if (envOverride) envOverrideBindings.push(binding);
+    if (envOverride) envOverrideRoles.add(role);
   }
-  // A composite script can ignore individual env keys. Reserve only the requested
-  // ports, and let readiness discover which of the script's listeners is usable.
-  const ambiguousOverride = activeRoles.length > 1 && envOverrideBindings.length > 0;
-  return { command: finalCommand, env, activeRoles,
-    bindings: ambiguousOverride ? envOverrideBindings : bindings,
-    launchPorts: ambiguousOverride ? { frontendPort: null, backendPort: null } : launchPorts,
-    configuredPorts, localOverrideSupport, envPortOverride: envOverrideBindings.length > 0,
+  // Composite scripts can ignore injected keys. Only the overridden roles need
+  // discovery; other roles keep their definite launch ports and preflight bindings.
+  if (activeRoles.length > 1 && envOverrideRoles.size) {
+    for (const role of activeRoles) {
+      if (envOverrideRoles.has(role) || !bindings.some(binding => binding.role === role)) launchPorts[`${role}Port`] = null;
+    }
+  }
+  return { command: finalCommand, env, activeRoles, bindings, launchPorts,
+    configuredPorts, localOverrideSupport, envPortOverride: envOverrideRoles.size > 0,
     overrideSupport: activeRoles.length === 1 ? localOverrideSupport[activeRoles[0]] : activeRoles.length ? 'env-only' : 'none' };
 }
 

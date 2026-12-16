@@ -28,6 +28,21 @@ const mainSource = fs.readFileSync(new URL('../electron/main.js', import.meta.ur
 // Execute the production handlers with test dependencies, without starting Electron.
 const mainSection = (start, end) => mainSource.slice(mainSource.indexOf(start), mainSource.indexOf(end));
 
+function localLauncher(probes) {
+  const deps = { fs, devProcessManager, projectPortUrl, checkPortConflict, inspectProjectPorts, probeLocalReadiness: (...args) => {
+    probes.push(args[0]);
+    return probeLocalReadiness(...args);
+  }, detectLocalProject, inspectProjectCompose: () => null,
+  store: { getSettings: () => ({ autoLaunchBrowser: false }) }, getProjectDir: (p) => p.projectDir,
+  mainWindow: null, isQuitting: false, canceledStarts: new Set(), stopComposeIfRunning: async () => {},
+  checkStart() {}, pushProjectLogChunk() {}, sendStartProgress() {}, updateTrayMenu() {} };
+  return new Function(...Object.keys(deps), `
+    ${mainSection('  function localEndpoint(', '  startFromTray =')}
+    ${mainSection('  async function launchProject(', '  async function stopLauncherProject(')}
+    return launchProject;
+  `)(...Object.values(deps));
+}
+
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-ports-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -40,8 +55,7 @@ function fixture(t) {
   return { root, put };
 }
 
-function listen(port = 0) {
-  const server = net.createServer();
+function listen(port = 0, server = net.createServer()) {
   return new Promise((resolve, reject) => server.once('error', reject).listen(port, '127.0.0.1', () => resolve(server)));
 }
 const close = (server) => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
@@ -379,19 +393,25 @@ test('composite and package scripts get env-only treatment, without shared PORT 
     assert.deepEqual(plan.launchPorts, { frontendPort: null, backendPort: null });
     assert.deepEqual(plan.bindings.map(({ port }) => port), [5200, 8200]);
     const partial = planLocalLaunch({ projectDir: root, devCommand, customBackendPort: 8200 }, detected);
-    assert.deepEqual(partial.bindings.map(({ port }) => port), [8200]);
+    assert.deepEqual(partial.bindings.map(({ role, port }) => [role, port]), [['frontend', 5173], ['backend', 8200]]);
+    assert.deepEqual(partial.launchPorts, { frontendPort: 5173, backendPort: null });
+    const frontendOnly = planLocalLaunch({ projectDir: root, devCommand, customFrontendPort: 5200 }, detected);
+    assert.deepEqual(frontendOnly.bindings.map(({ role, port }) => [role, port]), [['frontend', 5200], ['backend', 8000]]);
+    assert.deepEqual(frontendOnly.launchPorts, { frontendPort: null, backendPort: 8000 });
   }
 });
 
 for (const composite of [false, true]) {
   test(`real npm start passes main-process port preflight and HTTP readiness (${composite ? 'composite discovery' : 'env-only PORT override'})`, { timeout: 15000 }, async (t) => {
     const { root, put } = fixture(t);
-    const reserved = http.createServer((_, res) => res.end('unrelated listener'));
-    await new Promise((resolve, reject) => reserved.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const reserved = await listen(0, http.createServer((_, res) => res.end('unrelated listener')));
     t.after(() => close(reserved));
     const oldPort = reserved.address().port;
     const target = await listen();
     const customPort = target.address().port;
+    const frontendTarget = composite ? await listen() : null;
+    const customFrontendPort = frontendTarget?.address().port;
+    if (frontendTarget) await close(frontendTarget);
     await close(target);
     put('package.json', { dependencies: { express: '5' }, scripts: { start: composite ? 'node server.cjs && cd frontend && npm run dev' : 'node server.cjs' } });
     put('.env', `PORT=${oldPort}\n`);
@@ -407,25 +427,14 @@ for (const composite of [false, true]) {
     const id = `real-npm-start-${composite}`;
     t.after(() => devProcessManager.stop(id));
     const project = { id, projectDir: root, devCommand: 'npm start', frontendUrl: `http://127.0.0.1:${oldPort}/health`,
-      customBackendPort: customPort };
+      customBackendPort: customPort, customFrontendPort };
     const probes = [];
-    const deps = { fs, devProcessManager, projectPortUrl, checkPortConflict, inspectProjectPorts, probeLocalReadiness: (...args) => {
-      probes.push(args[0]);
-      return probeLocalReadiness(...args);
-    }, detectLocalProject, inspectProjectCompose: () => null,
-    store: { getSettings: () => ({ autoLaunchBrowser: false }) }, getProjectDir: (p) => p.projectDir,
-    mainWindow: null, isQuitting: false, canceledStarts: new Set(), stopComposeIfRunning: async () => {},
-    checkStart() {}, pushProjectLogChunk() {}, sendStartProgress() {}, updateTrayMenu() {} };
-    const launchProject = new Function(...Object.keys(deps), `
-      ${mainSection('  function localEndpoint(', '  startFromTray =')}
-      ${mainSection('  async function launchProject(', '  async function stopLauncherProject(')}
-      return launchProject;
-    `)(...Object.values(deps));
+    const launchProject = localLauncher(probes);
     const detected = detectLocalProject(root);
     assert.equal(detected.detectedBackendPort, oldPort);
     const plan = planLocalLaunch(project, detected);
     assert.deepEqual(plan.activeRoles, composite ? ['frontend', 'backend'] : ['backend']);
-    assert.deepEqual(plan.bindings.map(({ port }) => port), [customPort]);
+    assert.deepEqual(plan.bindings.map(({ port }) => port), composite ? [customFrontendPort, customPort] : [customPort]);
     assert.equal(plan.launchPorts.backendPort, composite ? null : customPort);
     if (!composite) assert.equal(plan.env.PORT, String(customPort));
     assert.equal((await checkPortConflict(oldPort, '127.0.0.1')).occupied, true);
@@ -442,6 +451,63 @@ for (const composite of [false, true]) {
     assert.equal(devProcessManager.getStatus(id).readiness, 'ready');
   });
 }
+
+test('real two-service partial override checks the unchanged frontend and keeps it as the readiness entry', { timeout: 15000 }, async (t) => {
+  const { root, put } = fixture(t);
+  const frontend = await listen(0, http.createServer((_, res) => res.end('unrelated frontend')));
+  const oldBackend = await listen();
+  t.after(() => close(oldBackend));
+  const target = await listen();
+  const frontendPort = frontend.address().port;
+  const oldBackendPort = oldBackend.address().port;
+  const backendPort = target.address().port;
+  t.after(() => frontend.listening && close(frontend));
+  await close(target);
+  put('frontend/package.json', { scripts: { dev: `vite --port ${frontendPort}` } });
+  put('backend/package.json', { dependencies: { express: '5' }, scripts: { start: 'node server.cjs' } });
+  put('backend/.env', `PORT=${oldBackendPort}\n`);
+  put('start.sh', 'touch launched\nnode backend/server.cjs &\nnode frontend/server.cjs &\nwait\n');
+  for (const [role, port, variable, pause] of [['frontend', frontendPort, 'FRONTEND_PORT', 1200], ['backend', oldBackendPort, 'BACKEND_PORT', 0]]) {
+    put(`${role}/server.cjs`, `
+      const http = require('node:http');
+      const port = Number(process.env.${variable}) || ${port};
+      const server = http.createServer((_, res) => res.end('${role}'));
+      setTimeout(() => server.listen(port, '127.0.0.1', () => console.log('Listening on http://127.0.0.1:' + port)), ${pause});
+    `);
+  }
+  const project = { id: 'partial-override', projectDir: root, devCommand: 'bash start.sh',
+    customBackendPort: backendPort, frontendUrl: `http://127.0.0.1:${frontendPort}/`, readyTimeoutMs: 5000 };
+  t.after(() => devProcessManager.stop(project.id));
+  const plan = planLocalLaunch(project, detectLocalProject(root));
+  assert.deepEqual(plan.bindings.map(({ role, port }) => [role, port]), [['frontend', frontendPort], ['backend', backendPort]]);
+  assert.deepEqual(plan.launchPorts, { frontendPort, backendPort: null });
+
+  const probes = [];
+  const launchProject = localLauncher(probes);
+  const blocked = await launchProject({ id: project.id }, project);
+  assert.equal(blocked.success, false);
+  assert.notEqual(blocked.ready, true);
+  assert.equal(blocked.code, 'PORT_IN_USE');
+  assert.equal(blocked.conflict.role, 'frontend');
+  assert.equal(blocked.conflict.port, frontendPort);
+  assert.equal(fs.existsSync(path.join(root, 'launched')), false, 'preflight must block before spawning either child');
+
+  await close(frontend);
+  for (const healthCheckUrl of [undefined, `http://127.0.0.1:${backendPort}/health`]) {
+    probes.length = 0;
+    const started = await launchProject({ id: project.id }, { ...project, healthCheckUrl });
+    assert.equal(started.success, true, started.error);
+    assert.equal(started.ready, true, devProcessManager.getLogs(project.id));
+    assert.equal(started.detectedUrl, project.frontendUrl);
+    const probePort = healthCheckUrl ? backendPort : frontendPort;
+    assert.ok(probes.length && probes.every(url => Number(new URL(url).port) === probePort));
+    for (const [port, role] of [[frontendPort, 'frontend'], [backendPort, 'backend']]) {
+      const response = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(1000) });
+      assert.equal(await response.text(), role);
+    }
+    await devProcessManager.stop(project.id);
+  }
+});
 
 test('real Vite child started through npm listens on the custom port, with strict mode and an immutable launch snapshot', { timeout: 15000 }, async (t) => {
   const { root, put } = fixture(t);
