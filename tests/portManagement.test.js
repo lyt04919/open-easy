@@ -20,7 +20,7 @@ import { checkPortConflict, listAllOccupiedPorts } from '../electron/services/po
 import { probeLocalReadiness } from '../electron/services/healthChecker.js';
 import {
   autoResolveBatchPortConflicts, collectOccupiedPorts, detectConfiguredPortConflicts,
-  getEffectiveBindings, suggestAvailablePort
+  extractConflictPort, getEffectiveBindings, suggestAvailablePort
 } from '../shared/portConflictPlanner.js';
 
 const exec = promisify(execFile);
@@ -32,7 +32,7 @@ function localLauncher(probes) {
   const deps = { fs, devProcessManager, projectPortUrl, checkPortConflict, inspectProjectPorts, probeLocalReadiness: (...args) => {
     probes.push(args[0]);
     return probeLocalReadiness(...args);
-  }, detectLocalProject, inspectProjectCompose: () => null,
+  }, detectLocalProject, extractConflictPort, inspectProjectCompose: () => null,
   store: { getSettings: () => ({ autoLaunchBrowser: false }) }, getProjectDir: (p) => p.projectDir,
   mainWindow: null, isQuitting: false, canceledStarts: new Set(), stopComposeIfRunning: async () => {},
   checkStart() {}, pushProjectLogChunk() {}, sendStartProgress() {}, updateTrayMenu() {} };
@@ -119,6 +119,60 @@ test('local config precedence, Spring profiles, and mtime cache invalidation', (
   assert.equal(info.detectedBackendPort, 8112);
   assert.match(info.portSources.backend, /application-dev\.yml/);
 });
+
+test('start-mac.sh is a launcher and detects the Java backend port without selecting maintenance scripts', (t) => {
+  const { put } = fixture(t);
+  const root = path.dirname(put('ledger/start-mac.sh', '#!/bin/bash\nAPP_PORT="18080"\nMYSQL_PORT="13306"\nexec java -jar app/ledger.jar --server.port="$APP_PORT"\n'));
+  put('ledger/app/ledger.jar', '');
+  put('ledger/.env', 'APP_PORT=7777\n');
+  put('ledger/stop-mac.sh', 'java -jar app/ledger.jar --server.port=9999\n');
+  put('ledger/deploy-启动.command', 'java -jar app/ledger.jar --server.port=9001\n');
+  const result = detectLocalProject(root);
+  assert.equal(result.devCommand, "bash './start-mac.sh'");
+  assert.deepEqual(result.detectedScripts.map(({ name }) => name), ['start-mac.sh']);
+  assert.equal(result.detectedBackendPort, 18080);
+  assert.equal(result.detectedFrontendPort, null);
+  assert.equal(result.portEnvKeys.backend, 'APP_PORT');
+  assert.equal(result.portSources.backend, 'start-mac.sh');
+  assert.equal(result.defaultUrl, 'http://localhost:18080');
+  const plan = planLocalLaunch({ ...result, customBackendPort: 18081 });
+  assert.equal(plan.localOverrideSupport.backend, 'unsupported', 'the literal assignment inside the script wins over injected env');
+  assert.equal(plan.entryPort, 18080);
+});
+
+test('startup script priority is shared; exact names beat platform fallbacks and stop scripts are not launchers', (t) => {
+  const { put } = fixture(t);
+  const root = path.dirname(put('platform/launch-linux.command', 'exec java -jar app.jar --server.port=18083\n'));
+  const stopped = path.dirname(put('stopped/stop-mac.sh', 'java -jar app.jar --server.port=18084\n'));
+  assert.equal(detectLocalProject(root).devCommand, "bash './launch-linux.command'");
+  assert.equal(detectProjectPorts(root).detectedBackendPort, 18083);
+  put('platform/start.sh', 'java -jar app.jar --server.port=18085\n');
+  assert.equal(detectLocalProject(root).devCommand, 'bash "./start.sh"');
+  assert.equal(detectProjectPorts(root).detectedBackendPort, 18085);
+  assert.equal(detectLocalProject(stopped).devCommand, '');
+  assert.equal(detectProjectPorts(stopped).detectedBackendPort, null);
+});
+
+for (const [name, script, env, role, expected] of [
+  ['bare Shell reference', 'APP_PORT=18082\njava -jar demo.jar --server.port=$APP_PORT', '', 'backend', 18082],
+  ['braced env reference', 'exec python3 app.py --port="${PORT}"', 'PORT=18100', 'backend', 18100],
+  ['short option', 'WEB_PORT=5174\nnode web.js -p "$WEB_PORT"', '', 'frontend', 5174],
+  ['Python assignment fallback', 'export SERVER_PORT="8111" # application\npython3 main.py', '', 'backend', 8111],
+  ['Node assignment fallback', 'FRONTEND_PORT=3005\nnode web.js', '', 'frontend', 3005],
+  ['database reference ignored', 'MYSQL_PORT=13306\njava -jar demo.jar --server.port=$MYSQL_PORT', 'MYSQL_PORT=13309', 'backend', null],
+  ['comments and quoted text ignored', 'echo "skip; java --server.port=9001" # ; java --server.port=9002\nexec java -jar app.jar --server.port=8122', '', 'backend', 8122]
+]) {
+  test(`startup port detection: ${name}`, (t) => {
+    const { put, root } = fixture(t);
+    put('start-mac.sh', script);
+    put('.env', env);
+    const result = detectLocalProject(root);
+    const field = role === 'backend' ? 'detectedBackendPort' : 'detectedFrontendPort';
+    assert.equal(result[field], expected);
+    if (expected) assert.equal(result.portSources[role], 'start-mac.sh');
+    if (role === 'frontend') assert.equal(result.detectedBackendPort, null);
+  });
+}
 
 test('local detector covers Astro, Angular, Rust and startup scripts; rejects oversized and escaping files', (t) => {
   const { root, put } = fixture(t);

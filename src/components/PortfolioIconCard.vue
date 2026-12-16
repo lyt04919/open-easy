@@ -49,12 +49,6 @@
           <span>丢失</span>
         </div>
         <div
-          v-else-if="kind === 'service' && item.frontendPort"
-          class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full text-[11px] leading-none font-mono font-medium bg-black/30 backdrop-blur-md text-white border border-white/30 shadow-xs tracking-tight z-10"
-        >
-          :{{ item.frontendPort }}
-        </div>
-        <div
           v-else-if="kind === 'app'"
           class="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full text-[10px] leading-none font-medium bg-black/30 backdrop-blur-md text-white border border-white/30 shadow-xs tracking-tight z-10"
         >
@@ -167,6 +161,7 @@
       </span>
       <span class="truncate text-[11px] opacity-85">{{ subLabel }}</span>
     </div>
+    <span v-if="kind === 'service' && portPair" class="mt-0.5 whitespace-nowrap font-mono text-[11px] text-zinc-600 dark:text-zinc-400">{{ portPair }}</span>
   </div>
 </template>
 
@@ -174,6 +169,7 @@
 import { computed } from 'vue';
 import { Pin, AlertTriangle, Globe, Play, ExternalLink } from 'lucide-vue-next';
 import TechIcon from './TechIcon.vue';
+import { formatPortPair } from '../utils/portConfiguration.js';
 import { getTechGradient } from '../utils/techPresets.js';
 
 const props = defineProps({
@@ -193,6 +189,7 @@ defineEmits([
   'card-contextmenu'
 ]);
 
+const portPair = computed(() => formatPortPair(props.item));
 const kind = computed(() => props.item.kind || 'service');
 
 const effectiveTech = computed(() => {

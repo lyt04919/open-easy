@@ -5,6 +5,15 @@ export const isPortEnvKey = (key) => typeof key === 'string' && /^[A-Za-z_]\w*$/
 const valid = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
 const reserved = new Set([3306, 5432, 6379, 27017, 5672, 9200, 9300, 11211]);
 
+export function extractConflictPort(error) {
+  const text = String(error || '');
+  const match = text.match(/(?:\b(?:server\.)?port\s*[:=]?\s*|端口\s*[:：]?\s*)(\d{1,5})\b/i) ||
+    text.match(/(?:\b(?:localhost|(?:\d{1,3}\.){3}\d{1,3})|\[[\da-f:]+\]|\*|::):(?::)?(\d{1,5})\b/i) ||
+    text.match(/(?:^|\s):(\d{1,5})\b(?!:\d)/);
+  const port = Number(match?.[1]);
+  return valid(port) ? port : null;
+}
+
 export function commandRoles(command = '') {
   const roles = [];
   if (/(?:^|[\s/"'])(?:vite|next|nuxt|nuxi|astro|ng|vue-cli-service|react-scripts)(?=[\s"']|$)|\bhttp\.server\b/.test(command)) roles.push('frontend');

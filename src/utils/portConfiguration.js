@@ -1,5 +1,5 @@
 import {
-  collectOccupiedPorts, detectConfiguredPortConflicts, findProjectIdentity, getEffectiveBindings
+  collectOccupiedPorts, detectConfiguredPortConflicts, extractConflictPort, findProjectIdentity, getEffectiveBindings, suggestAvailablePort
 } from '../../shared/portConflictPlanner.js';
 
 export const portRoles = [
@@ -13,6 +13,41 @@ export function parsePortDraft(value) {
   if (!text) return null;
   const number = Number(text);
   return /^\d+$/.test(text) && number >= 1 && number <= 65535 ? number : undefined;
+}
+
+export function resolvePortConflictTarget(project, conflict, error) {
+  const conflictPort = parsePortDraft(conflict?.port) || extractConflictPort(error);
+  const configured = portRoles.filter(({ port }) => parsePortDraft(project[port]));
+  const explicit = portRoles.find(({ id }) => id === conflict?.role);
+  const matches = configured.filter(({ port }) => Number(project[port]) === conflictPort);
+  const inferred = explicit || (matches.length === 1 ? matches[0] : null);
+  const target = inferred || (configured.length === 1 ? configured[0] : portRoles[0]);
+  const mode = project.launchMode || (project.composePath || project.hasCompose ? 'docker' : 'local');
+  const docker = mode === 'docker' || mode === 'docker-watch';
+  return {
+    role: target.id,
+    conflictPort,
+    currentPort: parsePortDraft(project[target.port]) || null,
+    ambiguous: !inferred && configured.length === 2,
+    docker,
+    overridable: docker ? project.composePortSupport?.[target.id] === 'env'
+      : project.localOverrideSupport?.[target.id] !== 'unsupported'
+  };
+}
+
+export function portRetryOccupiedSet(projects, portfolioItems, conflicts, conflictPort) {
+  const occupied = new Set(collectOccupiedPorts(projects, portfolioItems).keys());
+  if (conflictPort) occupied.add(conflictPort);
+  for (const [key, conflict] of Object.entries(conflicts || {})) {
+    const port = parsePortDraft(key);
+    if (port && conflict?.occupied) occupied.add(port);
+  }
+  return occupied;
+}
+
+export function suggestPortRetry(target, occupied, after) {
+  const unavailable = target.currentPort && !occupied.has(target.currentPort) ? new Set(occupied).add(target.currentPort) : occupied;
+  return suggestAvailablePort((after || target.conflictPort || target.currentPort || 3000) + 1, unavailable);
 }
 
 export function portDraftUpdates(item, draft) {

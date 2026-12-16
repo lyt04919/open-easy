@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { commandRoles } from '../../shared/portConflictPlanner.js';
+import { listStartupScripts } from './startupScripts.js';
 
 const directories = {
   frontend: ['frontend', 'web', 'client', 'ui', 'admin', 'portal', 'app', 'apps/web', 'packages/web'],
@@ -11,7 +12,7 @@ const envKeys = {
   frontend: ['FRONTEND_PORT', 'WEB_PORT', 'CLIENT_PORT', 'VITE_PORT', 'NUXT_PORT', 'NEXT_PORT', 'DEV_PORT'],
   backend: ['BACKEND_PORT', 'SERVER_PORT', 'API_PORT', 'APP_PORT', 'SPRING_PORT']
 };
-const shellFiles = ['一键启动.sh', 'start.sh', 'dev.sh', 'run.sh', 'dev-start.sh'];
+const middlewarePortKey = /^(?:MYSQL|POSTGRES(?:QL)?|REDIS|MONGO(?:DB)?|DB)_PORT$/i;
 const envFiles = ['.env', '.env.development', '.env.local'];
 const cache = new Map();
 const maxBytes = 64 * 1024;
@@ -94,18 +95,69 @@ function defaults(deps, script, read) {
 function expressionPort(expression, env) {
   const value = String(expression ?? '').trim().replaceAll(/\bNumber\(\s*([^()]+)\s*\)/g, '$1');
   const variable = value.match(/^\$\{([A-Za-z_]\w*)(?::(?:-)?([^}]+))?\}$/) ||
+    value.match(/^\$([A-Za-z_]\w*)$/) ||
     value.match(/(?:\b(?:env|process\.env)\.)([A-Za-z_]\w*)(?:\s*(?:\|\||\?\?)\s*(\d+))?/);
   const port = variable ? portNumber(env[variable[1]]?.value) ?? portNumber(variable[2]) : portNumber(value.replace(/^['"]|['"]$/g, ''));
   return port ? { port, key: variable?.[1] } : null;
 }
 
 export function explicitCommandPort(command, role, env = {}) {
-  const flag = [...command.matchAll(/(?:^|\s)(?:--port|-p)(?:=|\s+)["']?(\d+|\$\{[^}]+\})(?=["'\s;&|]|$)/g)].at(-1);
+  const flag = [...command.matchAll(/(?:^|\s)(--server\.port|--port|-p)(?:=|\s+)["']?(\d+|\$\{[^}]+\}|\$[A-Za-z_]\w*)(?=["'\s;&|]|$)/g)]
+    .filter(([, name]) => name !== '--server.port' || role === 'backend').at(-1);
   const assignment = [...command.matchAll(/(?:^|\s)([A-Z_]+)\s*=\s*["']?(\d+)(?=["'\s;&|]|$)/g)]
     .find((m) => m[1] === 'PORT' || envKeys[role].includes(m[1]));
   const positional = command.match(/(?:http\.server|manage\.py\s+runserver)\s+(?:[^\s]+:)?(\d+)(?=\s|$)/);
-  return expressionPort(flag?.[1] ?? positional?.[1], env) ||
+  const explicit = expressionPort(flag?.[2] ?? positional?.[1], env);
+  return (explicit && !middlewarePortKey.test(explicit.key) ? explicit : null) ||
     (assignment && portNumber(assignment[2]) ? { port: Number(assignment[2]), key: assignment[1] } : null);
+}
+
+// Inspect simple assignments and launch commands in file order without executing shell code.
+function inspectStartupScript(raw, env) {
+  const variables = Object.assign(Object.create(null), env);
+  const assigned = new Set();
+  const roles = new Set();
+  const flags = {};
+  const fallbacks = {};
+  for (const line of raw.replace(/\\\r?\n/g, '').split(/\r?\n/)) {
+    const statements = line.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^"'\\;&|#])+|#.*$/g) || [];
+    for (const statement of statements) {
+      if (statement.startsWith('#')) break;
+      const text = statement.trim();
+      const assignment = text.match(/^(?:export\s+)?([A-Za-z_]\w*)=(?:"(\d+)"|'(\d+)'|(\d+))$/);
+      if (assignment) {
+        const [, key, quoted, literal, bare] = assignment;
+        if (!middlewarePortKey.test(key)) {
+          variables[key] = { value: quoted ?? literal ?? bare };
+          assigned.add(key);
+        }
+        continue;
+      }
+      const command = text.replace(/^(?:(?:exec|nohup|env|command)\s+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S+)\s+)*/, '');
+      if (/^(?:echo|printf|export|source|\.|read|test)\s/.test(command)) continue;
+      const genericRuntime = /^(?:[^\s]+\/)?(?:java|python(?:3(?:\.\d+)?)?|node)(?=\s)/.test(command);
+      const detected = commandRoles(command);
+      const genericPort = genericRuntime && !detected.length && explicitCommandPort(text, 'backend', variables);
+      const inferred = genericPort && envKeys.frontend.includes(genericPort.key) ? 'frontend' : 'backend';
+      const supported = detected.length ? detected : genericRuntime ? [inferred] : [];
+      for (const role of supported) {
+        roles.add(role);
+        const explicit = genericPort || explicitCommandPort(text, role, variables);
+        if (explicit) {
+          const inline = explicit.key && text.slice(0, text.length - command.length).includes(`${explicit.key}=`);
+          flags[role] ??= { ...explicit, fixed: !explicit.key || assigned.has(explicit.key) || Boolean(inline) };
+        }
+      }
+      for (const [role, keys] of Object.entries(envKeys)) {
+        const key = keys.find(name => assigned.has(name) && portNumber(variables[name].value));
+        if (key && (genericRuntime || supported.includes(role)) && !Object.values(flags).some(hit => hit.key === key)) {
+          roles.add(role);
+          fallbacks[role] ??= { port: portNumber(variables[key].value), key, fixed: true };
+        }
+      }
+    }
+  }
+  return { roles, ports: { ...fallbacks, ...flags } };
 }
 
 // Only read the requested object's direct port property; never execute JS/TS configs.
@@ -221,8 +273,9 @@ export function detectProjectPorts(projectDir) {
   track(root);
   const rootRead = reader(root);
   const rootEnv = readEnv(rootRead);
-  const rootScripts = shellFiles.flatMap((file) => rootRead(file).split(/\r?\n/)
-    .filter((line) => !/^\s*#/.test(line) && line.trim()).flatMap((line) => line.split(/&&|;|\|\|/).map((part) => [file, part])));
+  const rootScripts = listStartupScripts(root).map(file => ({ file, ...inspectStartupScript(rootRead(file), rootEnv) }));
+  result.fixedScriptPorts = Object.fromEntries(rootScripts.filter(({ ports }) => Object.values(ports).some(hit => hit.fixed))
+    .map(({ file, ports }) => [file, Object.keys(ports).filter(role => ports[role].fixed)]));
   const best = {};
   let scanned = 0;
   for (const sub of ['', ...new Set([...known, ...ordinary])]) {
@@ -244,21 +297,22 @@ export function detectProjectPorts(projectDir) {
     if (!roles.size && (read.exists('app.py') || read.exists('main.py') || read.exists('server.py'))) roles.add('backend');
     if (!roles.size && read.exists('index.html')) roles.add('frontend');
     if (!roles.size && (script || pkg.main)) roles.add('frontend');
-    if (!sub) for (const file of shellFiles) for (const role of commandRoles(read(file))) roles.add(role);
-    const scripts = [...(script ? script.split(/&&|;|\|\|/).map((part) => ['package.json', part]) : []), ...rootScripts];
+    if (!sub) for (const info of rootScripts) for (const role of info.roles) roles.add(role);
+    const scripts = script ? script.split(/&&|;|\|\|/) : [];
     for (const role of Object.keys(directories)) {
       const keys = [...envKeys[role], ...(roles.size === 1 && roles.has(role) ? ['PORT'] : [])];
       const envHit = [localEnv, rootEnv].flatMap((map) => [...envFiles].reverse().flatMap((file) =>
         keys.filter((key) => map[key]?.file === file).map((key) => ({ key, ...map[key] })))).find(({ value }) => portNumber(value));
-      const cli = scripts.map(([file, body]) => {
+      const cli = scripts.map((body) => {
         const detectedRoles = commandRoles(body);
         const explicit = explicitCommandPort(body, role, env);
         const qualified = explicit?.key && envKeys[role].includes(explicit.key);
-        if (!qualified && (detectedRoles.length ? !detectedRoles.includes(role) : !(roles.size === 1 && roles.has(role) && (file === 'package.json' || !sub)))) return null;
-        return explicit && { ...explicit, source: file, rootSource: file !== 'package.json' };
+        if (!qualified && (detectedRoles.length ? !detectedRoles.includes(role) : !(roles.size === 1 && roles.has(role)))) return null;
+        return explicit && { ...explicit, source: 'package.json' };
       }).find(Boolean);
+      const shell = !sub && rootScripts.find(({ ports }) => ports[role]);
       const def = fallback[role];
-      const choices = [cli, configs[role], envHit && { port: portNumber(envHit.value), key: envHit.key, source: `${envHit.file} (${envHit.key})`, rootSource: !localEnv[envHit.key] }, def && { port: def[0], source: `${def[1]} 默认` }];
+      const choices = [cli || (shell && { ...shell.ports[role], source: shell.file }), configs[role], envHit && { port: portNumber(envHit.value), key: envHit.key, source: `${envHit.file} (${envHit.key})`, rootSource: !localEnv[envHit.key] }, def && { port: def[0], source: `${def[1]} 默认` }];
       const rank = choices.findIndex(Boolean);
       if (rank < 0) continue;
       const score = rank * 10 + (namedRole === role ? 0 : sub ? 2 : 1);

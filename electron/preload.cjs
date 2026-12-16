@@ -127,7 +127,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Port Diagnostics
   checkPortConflict: (port) => ipcRenderer.invoke('port:check', port),
-  checkPortsConflict: (ports) => ipcRenderer.invoke('ports:checkConflicts', ports),
+  checkPortsConflict: (ports, includeListening) => ipcRenderer.invoke('ports:checkConflicts', ports, includeListening === true),
   killPortProcess: (pid) => ipcRenderer.invoke('port:kill', pid),
   listAllPorts: () => ipcRenderer.invoke('ports:listAll'),
 

@@ -22,6 +22,35 @@
       <li v-for="(step,i) in job.steps" :key="i" class="truncate">{{ i === job.steps.length - 1 ? '◌' : '✓' }} {{ step }}</li>
     </ol>
     <p v-else-if="job.state === 'waiting'" class="mt-2">服务尚未就绪，后台会继续探测。</p>
+    <form v-if="portTarget" class="mt-3 space-y-2 rounded-xl border border-emerald-600/25 bg-emerald-500/5 p-3" @submit.prevent="retryWithPort">
+      <strong class="block text-sm">更换端口并重试</strong>
+      <div class="flex flex-wrap items-center gap-2">
+        <select v-if="initialTarget.ambiguous" v-model="selectedRole" aria-label="修改的端口角色" :disabled="busy" class="port-field">
+          <option v-for="role in portRoles" :key="role.id" :value="role.id">{{ role.label }}</option>
+        </select>
+        <span v-else>{{ portRole.label }}</span>
+        <span v-if="portTarget.conflictPort" class="font-mono text-zinc-600 dark:text-zinc-400">被占用 :{{ portTarget.conflictPort }}</span>
+        <span v-if="portTarget.currentPort && portTarget.currentPort !== portTarget.conflictPort" class="font-mono text-zinc-600 dark:text-zinc-400">当前 :{{ portTarget.currentPort }}</span>
+      </div>
+      <template v-if="portTarget.overridable">
+        <div class="flex flex-wrap items-center gap-2">
+          <input v-model="portDraft" @input="automaticDraft = false" type="text" inputmode="numeric" aria-label="新端口" :aria-invalid="Boolean(portError)" :aria-describedby="portError ? 'launch-port-error' : undefined" :disabled="busy" placeholder="新端口" class="port-field w-24 font-mono" />
+          <button type="button" class="secondary-action" :disabled="busy" @click="recommendPort(newPort)">换一个</button>
+          <button type="submit" class="primary-action" :disabled="busy || Boolean(portError)">
+            {{ busy ? '保存并启动中…' : newPort ? `改用 :${newPort} 并重试` : '改用新端口并重试' }}
+          </button>
+        </div>
+        <p v-if="portError" id="launch-port-error" aria-live="polite" class="text-rose-700 dark:text-rose-400">{{ portError }}</p>
+      </template>
+      <template v-else>
+        <p v-if="portTarget.docker">{{ job.project.composePortSupport?.[portTarget.role] === 'fixed' ? '当前 Compose 为固定端口映射' : '当前 Compose 端口映射不可自动修改' }}，请改为开发模式或在 Compose 中使用 <code>${VAR}</code>。</p>
+        <p v-else>当前本地启动命令不支持自动覆盖此端口，请检查启动命令与端口配置。</p>
+        <button type="button" class="secondary-action" @click="emit('action', 'port-settings')">打开端口设置</button>
+      </template>
+    </form>
+    <div v-if="kind === 'config' && (job.project.hasCompose || job.project.composePath)" class="mt-3">
+      <button class="primary-action" :disabled="busy" @click="emit('action', 'switch-docker')">切回成品模式 (Docker) 并启动</button>
+    </div>
     <div v-if="job.state !== 'done'" class="actions flex flex-wrap gap-2 mt-3">
       <template v-if="kind === 'port'">
         <button v-if="job.conflict?.openUrl" @click="$emit('action','open-existing')">打开现有服务</button>
@@ -36,7 +65,7 @@
       <button v-if="requirement" @click="showRequirement = !showRequirement">{{ kind === 'deps' ? '查看安装命令' : '查看环境要求' }}</button>
       <button v-if="job.project.projectDir || job.project.composePath" @click="$emit('action','terminal')">打开终端</button>
       <button v-if="job.state === 'waiting'" @click="$emit('select','')">继续等待</button>
-      <button v-if="job.state === 'failed' && kind !== 'timeout'" @click="$emit('action','retry')">重试</button>
+      <button v-if="job.state === 'failed' && kind !== 'timeout'" :disabled="busy" @click="$emit('action','retry')">重试</button>
       <button v-else-if="job.state !== 'failed'" @click="$emit('action','stop')">停止</button>
       <button @click="expanded = !expanded">{{ expanded ? '收起日志' : job.error ? '原始错误与日志' : '查看日志' }}</button>
       <button v-if="job.error" @click="copyError">{{ copied ? '已复制' : '复制错误' }}</button>
@@ -51,11 +80,52 @@
 
 <script setup>
 import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue';
+import { invalidPortMessage, parsePortDraft, portRetryOccupiedSet, portRoles, resolvePortConflictTarget, suggestPortRetry } from '../utils/portConfiguration.js';
+
 const LogsDrawer = defineAsyncComponent(() => import('./detail/LogsDrawer.vue'));
-const props = defineProps(['jobs', 'selected', 'owner']);
-defineEmits(['select', 'dismiss', 'action']);
+const props = defineProps(['jobs', 'selected', 'owner', 'projects', 'portfolioItems', 'conflicts', 'busy']);
+const emit = defineEmits(['select', 'dismiss', 'action']);
 const job = computed(() => props.jobs[props.selected]);
 const kind = computed(() => job.value?.problem?.kind);
+const selectedRole = ref('');
+const portDraft = ref('');
+const automaticDraft = ref(true);
+const initialTarget = computed(() => {
+  if (kind.value !== 'port') return null;
+  const { project, options, conflict, error } = job.value;
+  return resolvePortConflictTarget({ ...project, launchMode: options?.launchMode || project.launchMode }, conflict, error);
+});
+const portTarget = computed(() => {
+  const initial = initialTarget.value;
+  if (!initial?.ambiguous || !selectedRole.value || selectedRole.value === initial.role) return initial;
+  const { project, options, error } = job.value;
+  return resolvePortConflictTarget({ ...project, launchMode: options?.launchMode || project.launchMode },
+    { ...job.value.conflict, role: selectedRole.value }, error);
+});
+const portRole = computed(() => portRoles.find(({ id }) => id === portTarget.value?.role));
+const occupied = computed(() => portRetryOccupiedSet(props.projects, props.portfolioItems, props.conflicts, initialTarget.value?.conflictPort));
+const newPort = computed(() => parsePortDraft(portDraft.value));
+const portError = computed(() => !newPort.value ? invalidPortMessage
+  : occupied.value.has(newPort.value) || newPort.value === portTarget.value?.currentPort ? '此端口已被占用或已配置，请使用其他端口' : '');
+
+function recommendPort(after) {
+  automaticDraft.value = true;
+  portDraft.value = String(suggestPortRetry(portTarget.value, occupied.value, after) ?? '');
+}
+
+function retryWithPort() {
+  if (props.busy || portError.value || !portTarget.value?.overridable) return;
+  emit('action', 'switch-port', { role: portTarget.value.role, port: newPort.value });
+}
+
+watch([job, initialTarget], () => {
+  selectedRole.value = initialTarget.value?.role || '';
+  if (initialTarget.value) recommendPort();
+}, { immediate: true });
+watch(selectedRole, () => { if (portTarget.value) recommendPort(); });
+watch(occupied, () => {
+  if (portTarget.value && automaticDraft.value && !props.busy && (!newPort.value || occupied.value.has(newPort.value))) recommendPort();
+});
 const labels = { starting: '启动中', done: '启动成功', waiting: '等待就绪', failed: '需要处理' };
 const colors = { starting: 'bg-amber-400', done: 'bg-emerald-500', waiting: 'bg-orange-500', failed: 'bg-rose-500' };
 const showRequirement = ref(false);
@@ -85,6 +155,11 @@ onUnmounted(() => clearInterval(timer));
 
 <style scoped>
 button { cursor: pointer; white-space: nowrap; }
-.actions button { padding: 5px 10px; border-radius: 8px; background: rgba(115,115,125,.12); }
-.actions button:hover { background: #059669; color: white; }
+.actions button, .secondary-action, .primary-action { padding: 5px 10px; border-radius: 8px; }
+.actions button, .secondary-action { background: rgba(115,115,125,.12); }
+.actions button:hover:not(:disabled), .secondary-action:hover:not(:disabled), .primary-action { background: #047857; color: white; }
+.primary-action { font-weight: 600; }
+.primary-action:hover:not(:disabled) { background: #065f46; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.port-field { padding: 4px 8px; border: 1px solid rgba(115,115,125,.45); border-radius: 8px; background: transparent; }
 </style>

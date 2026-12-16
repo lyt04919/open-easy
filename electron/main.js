@@ -57,7 +57,7 @@ import { extractMacAppIcon } from './services/macAppIcon.js';
 import { waitForReady, pingRoute, probeLocalReadiness } from './services/healthChecker.js';
 import { store, ICON_SCHEME, resolveIconFile, projectPortUrl } from './services/store.js';
 import { composeOptions, inspectProjectCompose, inspectProjectPorts, trustedPortUpdates } from './services/projectPorts.js';
-import { findProjectIdentity } from '../shared/portConflictPlanner.js';
+import { extractConflictPort, findProjectIdentity } from '../shared/portConflictPlanner.js';
 import { isContainerRunning, isAllowedExternalUrl, resolveDirectoryPath } from './services/securityUtils.js';
 
 protocol.registerSchemesAsPrivileged([
@@ -1135,9 +1135,11 @@ function setupIpc() {
         const exit = state.exit;
         if (exit && (!background || exit.code !== 0 || !state.running)) {
           const logs = devProcessManager.getLogs(id, 8);
-          const occupied = /EADDRINUSE|address already in use|port is already allocated/i.test(logs);
+          const pattern = /EADDRINUSE|address already in use|port is already allocated/i;
+          const occupied = pattern.test(logs);
+          const port = occupied && extractConflictPort(logs.split(/\r?\n/).filter(line => pattern.test(line)).join('\n'));
           throw launchError(occupied ? 'PORT_IN_USE' : 'PROCESS_EXITED', exit.error || (exit.signal
-            ? `启动进程收到 ${exit.signal}` : `启动进程已退出（退出码 ${exit.code}）`));
+            ? `启动进程收到 ${exit.signal}` : `启动进程已退出（退出码 ${exit.code}）`), port ? { conflict: { port } } : {});
         }
         const observed = localEndpoint(detectedUrl);
         const targets = envTargets.length && !config.healthCheckUrl
@@ -2304,8 +2306,8 @@ function setupIpc() {
     return await checkPortConflict(port);
   }));
 
-  ipcMain.handle('ports:checkConflicts', trustedIpcHandler(async (_, portsArray) => {
-    return await checkPortsConflict(portsArray);
+  ipcMain.handle('ports:checkConflicts', trustedIpcHandler(async (_, portsArray, includeListening) => {
+    return await checkPortsConflict(portsArray, undefined, { includeListening: includeListening === true });
   }));
 
   ipcMain.handle('port:kill', trustedIpcHandler(async (_, target) => {

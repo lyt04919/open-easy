@@ -28,6 +28,18 @@ test('checkPortsConflict detects listening server in batch mode', async () => {
   }
 });
 
+test('opt-in listening snapshot covers ports outside the configured set', async () => {
+  const server = net.createServer();
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { port } = server.address();
+    assert.deepEqual(await checkPortsConflict([]), {});
+    assert.equal((await checkPortsConflict([], undefined, { includeListening: true }))[port]?.occupied, true);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
 test('checkPortsConflict handles empty and invalid inputs gracefully', async () => {
   const emptyRes = await checkPortsConflict([]);
   assert.deepStrictEqual(emptyRes, {});

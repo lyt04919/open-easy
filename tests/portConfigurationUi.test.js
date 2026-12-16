@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { autoResolveBatchPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
-import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, previewPortDraft } from '../src/utils/portConfiguration.js';
+import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, portRetryOccupiedSet, previewPortDraft, resolvePortConflictTarget, suggestPortRetry } from '../src/utils/portConfiguration.js';
 import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
 import { ConfigStore } from '../electron/services/store.js';
 
@@ -97,6 +97,48 @@ test('Phase 2 reselecting a linked project directory replaces old Compose detect
   assert.equal(projection.frontendPort, null);
   assert.equal(projection.backendPort, 8000);
   assert.equal(store.getPortfolioItems()[0].projectDir, newDir);
+});
+
+test('retry identifies the conflicting role, reports ambiguity and respects mode support', () => {
+  const project = service('dual');
+  assert.deepEqual(resolvePortConflictTarget(project, { role: 'backend', port: 5173 }, '端口 5173 已被占用'), {
+    role: 'backend', conflictPort: 5173, currentPort: 8000, ambiguous: false, docker: false, overridable: true
+  });
+  assert.equal(resolvePortConflictTarget(project, { port: '8000' }, '端口 5173 已被占用').role, 'backend');
+  assert.equal(resolvePortConflictTarget(project, null, 'Error: listen EADDRINUSE: address already in use :::8000').role, 'backend');
+  assert.equal(resolvePortConflictTarget(project, null, 'Port 8000 is already allocated').role, 'backend');
+  assert.equal(resolvePortConflictTarget(project, null, 'Bind for 0.0.0.0:8000 failed: port is already allocated').role, 'backend');
+  assert.equal(resolvePortConflictTarget(project, null, 'unknown port').ambiguous, true);
+  assert.equal(resolvePortConflictTarget({ ...project, frontendPort: 8000 }, { port: 8000 }).ambiguous, true);
+  assert.equal(resolvePortConflictTarget({ backendPort: 8000 }, null, '').role, 'backend');
+  assert.equal(resolvePortConflictTarget({}, null, '').role, 'frontend');
+  assert.equal(resolvePortConflictTarget({ ...project, localOverrideSupport: { backend: 'unsupported' } }, { role: 'backend' }).overridable, false);
+  for (const mode of ['docker', 'docker-watch']) {
+    const compose = { ...project, launchMode: mode, composePortSupport: { frontend: 'env', backend: 'fixed' } };
+    assert.equal(resolvePortConflictTarget(compose, { role: 'frontend' }).overridable, true);
+    assert.equal(resolvePortConflictTarget(compose, { role: 'backend' }).overridable, false);
+  }
+});
+
+test('retry suggestions skip configured and listening ports, the failed binding, and wrap at 65535', () => {
+  const project = service('target');
+  const target = resolvePortConflictTarget(project, { role: 'frontend', port: 5173 });
+  const occupied = portRetryOccupiedSet([project, service('launcher', { frontendPort: 5174 })],
+    [service('portfolio', { frontendPort: 5175 })], { 5176: { occupied: true }, 5177: { occupied: false }, 5178: { occupied: true } }, 5173);
+  assert.equal(suggestPortRetry(target, occupied), 5177);
+  assert.equal(suggestPortRetry(target, occupied, 5177), 5179);
+  assert.equal(portRetryOccupiedSet([], [], {}, 65535).has(65535), true);
+  assert.equal(suggestPortRetry({ conflictPort: 65535 }, new Set([1024])), 1025);
+  assert.equal(suggestPortRetry({}, new Set([3001])), 3002);
+});
+
+test('feedback exposes role selection, validation, fixed mapping guidance and settings', () => {
+  const feedback = fs.readFileSync(new URL('../src/components/LaunchFeedback.vue', import.meta.url), 'utf8');
+  assert.match(feedback, /v-if="initialTarget.ambiguous"/);
+  assert.match(feedback, /:aria-invalid="Boolean\(portError\)"/);
+  assert.match(feedback, /'switch-port', \{ role: portTarget.value.role, port: newPort.value \}/);
+  assert.match(feedback, /v-else>\s*<p v-if="portTarget.docker">.*固定端口映射.*\$\{VAR\}/);
+  assert.match(feedback, /'port-settings'\)">打开端口设置/);
 });
 
 test('Phase 2 preserves modal and IPC routing contracts for two-way refresh, restore and retry', () => {

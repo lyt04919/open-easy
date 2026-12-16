@@ -6,6 +6,7 @@ import path from 'node:path';
 import { ConfigStore } from '../electron/services/store.js';
 import { searchProjects, mergeProjects, defaultAction, diagnose } from '../src/utils/launcher.js';
 import { useLaunchFeedback } from '../src/composables/useLaunchFeedback.js';
+import { parsePortDraft, portRoles, portRetryOccupiedSet, resolvePortConflictTarget } from '../src/utils/portConfiguration.js';
 
 test('rank exact, prefix, substring and fuzzy before personal preferences', () => {
   const names = ['Blog', 'Blog API', 'My Blog', 'Big long'];
@@ -110,6 +111,94 @@ test('local restart hands the lock to the actual start handler after the stop IP
   assert.equal(project.status, 'running');
   assert.equal(startingProjectIds.value.has(project.id), false);
   assert.equal(projectProgressText.value[project.id], undefined);
+});
+
+function setupRecovery({ portfolio = false, project = {}, error = '端口 8080 已被占用', code = 'PORT_IN_USE', conflict = { role: 'backend', port: 8080 } } = {}) {
+  const source = fs.readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  const handler = source.slice(source.indexOf('async function jobAction('), source.indexOf('\nconst baseFilterTabs'));
+  const p = { id: 'app', key: portfolio ? 'portfolio:app' : 'app', backendPort: 8080, launchMode: 'local', portfolio, ...project };
+  const feedback = useLaunchFeedback();
+  const options = { build: true };
+  feedback.begin(p.key, p, options);
+  feedback.finish(p.key, { error, code, conflict });
+  const projects = { value: portfolio ? [] : [p] };
+  const portfolioItems = { value: portfolio ? [p] : [] };
+  const calls = [];
+  const updated = { ...p, customBackendPort: 8081, backendPort: 8081 };
+  const save = (route, list) => async (payload) => {
+    calls.push([route, payload]);
+    if (!await deps.saveResult()) return false;
+    list.value = [updated];
+    return true;
+  };
+  const deps = { ...feedback, projects, portfolioItems, catalog: { value: [p] }, conflicts: { value: {} }, recoveringJobs: { value: new Set() },
+    parsePortDraft, portRoles, portRetryOccupiedSet, resolvePortConflictTarget,
+    saveResult: async () => true,
+    handleUpdateConfig: save('saveLauncher', projects), handleUpdatePortfolioItem: save('savePortfolio', portfolioItems),
+    handleStartProject: (...args) => calls.push(['startLauncher', ...args]),
+    handleStartPortfolioItem: (...args) => calls.push(['startPortfolio', ...args]),
+    handleStartInMode: (...args) => calls.push(['startInMode', ...args])
+  };
+  const action = new Function(...Object.keys(deps), `${handler}\nreturn jobAction;`)(...Object.values(deps));
+  return { action, deps, feedback, p, calls, updated, options };
+}
+
+for (const portfolio of [false, true]) {
+  test(`switch-port saves once, then starts the refreshed ${portfolio ? 'Portfolio item' : 'Launcher project'}`, async () => {
+    const { action, deps, updated, options, calls } = setupRecovery({ portfolio });
+    const args = { role: 'backend', port: 8081 };
+    let resolve;
+    deps.saveResult = () => new Promise(done => { resolve = done; });
+    const attempt = action('switch-port', args);
+    await action('switch-port', args);
+    assert.deepEqual(calls, [[portfolio ? 'savePortfolio' : 'saveLauncher', { id: 'app', updates: { customBackendPort: 8081 } }]]);
+    resolve(true);
+    await attempt;
+    const expected = portfolio ? ['startPortfolio', updated] : ['startLauncher', updated, options];
+    assert.deepEqual(calls[1], expected);
+    assert.strictEqual(calls[1][1], updated);
+  });
+}
+
+test('failed save keeps the same launch feedback; fixed Docker and occupied or invalid drafts never save', async () => {
+  const { action, deps, feedback, p, calls } = setupRecovery();
+  const job = feedback.jobs.value[p.key];
+  deps.saveResult = async () => false;
+  deps.conflicts.value = { 8082: { occupied: true } };
+  for (const port of ['1e3', 8080, 8082, 65536]) await action('switch-port', { role: 'backend', port });
+  assert.deepEqual(calls, []);
+  await action('switch-port', { role: 'backend', port: 8081 });
+  assert.equal(calls.length, 1);
+  assert.strictEqual(feedback.jobs.value[p.key], job);
+  assert.equal(feedback.visibleId.value, p.key);
+  assert.equal(deps.recoveringJobs.value.size, 0);
+
+  const fixed = setupRecovery({ project: { launchMode: 'docker', composePortSupport: { backend: 'fixed' } } });
+  await fixed.action('switch-port', { role: 'backend', port: 8081 });
+  assert.deepEqual(fixed.calls, []);
+});
+
+test('missing local command offers Docker recovery only when Compose exists', async () => {
+  for (const hasCompose of [true, false]) {
+    const { action, p, calls } = setupRecovery({ project: { hasCompose }, code: 'COMMAND_REQUIRED', error: '请先配置本地启动命令' });
+    await action('switch-docker');
+    assert.deepEqual(calls, hasCompose ? [['startInMode', p, 'docker']] : []);
+  }
+  const read = (name) => fs.readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+  assert.match(read('components/LaunchFeedback.vue'), /kind === 'config' && \(job.project.hasCompose \|\| job.project.composePath\)[\s\S]*?'switch-docker'\)">切回成品模式 \(Docker\) 并启动/);
+});
+
+test('grid details do not bubble to launch, port labels are shared, and settings precede secondary context actions', () => {
+  const read = (name) => fs.readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
+  const icon = read('components/AppIcon.vue');
+  assert.match(icon, /@click="handleClick"/);
+  assert.match(icon, /@click.stop="\$emit\('open-detail', project, 'run'\)"[^>]*>\s*详情/);
+  assert.match(icon, /formatPortPair\(props.project\)/);
+  assert.match(read('components/PortfolioIconCard.vue'), /formatPortPair\(props.item\)/);
+  const app = read('App.vue');
+  const menu = app.slice(app.indexOf('<!-- Context Menu -->'), app.indexOf('<!-- Portfolio Context Menu -->'));
+  assert.match(menu, /handleStartProject\(contextMenu.project\)[\s\S]*?openDetail\(contextMenu.project, 'run'\)[\s\S]*?openDetail\(contextMenu.project, 'settings'\)[\s\S]*?端口与启动设置[\s\S]*?handleOpenEditor/);
+  assert.match(read('components/ProjectDetailModal.vue'), /activeTab === 'settings'" class="space-y-3">\s*<PortConfiguration/);
 });
 
 test('parallel progress, duplicate prevention, failure retry and readiness recovery', () => {

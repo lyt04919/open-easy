@@ -3,6 +3,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { detectProjectPorts, readPortConfig } from './portDetector.js';
 import { shellQuoteArg } from './securityUtils.js';
+import { listStartupScripts, preferredStartupScripts } from './startupScripts.js';
 
 const BASE_COMPOSE_FILES = [
   'docker-compose.yml',
@@ -22,35 +23,13 @@ const OVERRIDE_COMPOSE_FILES = [
 
 const DEV_SCRIPT_PRIORITY = ['dev', 'serve', 'start:dev', 'dev:server', 'start', 'preview', 'build'];
 const FRONTEND_SUBDIRS = ['frontend', 'web', 'client', 'app'];
-const ROOT_SHELL_SCRIPTS = ['一键启动.sh', 'start.sh', 'dev.sh', 'run.sh', 'dev-start.sh'];
-
 function detectRootShellScripts(projectDir) {
-  const found = [];
-  for (const fileName of ROOT_SHELL_SCRIPTS) {
-    const full = path.join(projectDir, fileName);
-    if (fs.existsSync(full) && fs.statSync(full).isFile()) {
-      found.push({
-        name: fileName,
-        raw: full,
-        command: `bash "./${fileName}"`
-      });
-    }
-  }
-  if (found.length === 0) {
-    try {
-      const entries = fs.readdirSync(projectDir, { withFileTypes: true });
-      for (const entry of entries) {
-        if (entry.isFile() && /\.(?:sh|command)$/i.test(entry.name)) {
-          found.push({
-            name: entry.name,
-            raw: path.join(projectDir, entry.name),
-            command: `bash ${shellQuoteArg("./" + entry.name)}`
-          });
-        }
-      }
-    } catch {}
-  }
-  return found;
+  return listStartupScripts(projectDir).map(name => ({
+    name,
+    raw: path.join(projectDir, name),
+    // Preserve existing command strings for scripts detected before v2.1.1.
+    command: `bash ${preferredStartupScripts.includes(name) && name !== 'start-mac.sh' ? `"./${name}"` : shellQuoteArg(`./${name}`)}`
+  }));
 }
 
 function inspectNodePackageDir(pkgDir, subDir = '', root = pkgDir) {
@@ -226,7 +205,7 @@ function detectLaunchConfig(targetPath) {
   }
 
   const rootShellScripts = detectRootShellScripts(projectDir);
-  const startupScript = rootShellScripts.find(({ name }) => ROOT_SHELL_SCRIPTS.includes(name));
+  const startupScript = rootShellScripts[0];
   const hasJar = ['', 'app'].some((sub) => {
     try {
       return fs.readdirSync(path.join(projectDir, sub), { withFileTypes: true })
@@ -248,8 +227,12 @@ function detectLaunchConfig(targetPath) {
   const rootNode = inspectNodePackageDir(projectDir);
   if (rootNode) {
     Object.assign(result, rootNode);
-    if (rootShellScripts.length > 0) {
+    if (startupScript) {
       result.detectedScripts = [...rootNode.detectedScripts, ...rootShellScripts].slice(0, 6);
+      if (!result.devCommand) {
+        result.devCommand = startupScript.command;
+        result.hasDevConfig = true;
+      }
     }
     return result;
   }

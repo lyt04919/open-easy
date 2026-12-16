@@ -92,6 +92,9 @@ export function planLocalLaunch(project = {}, detected = project) {
   const inspected = pkg?.body || body;
   const cli = adapter(inspected);
   const shell = /^(?:(?:bash|sh|zsh)\s|\S+\.(?:sh|command)(?:\s|$))/.test(body);
+  const script = shell && tokens && unquote(tokens[/^(?:bash|sh|zsh)\s/.test(body) ? 1 : 0]);
+  const fixedRoles = script && path.dirname(path.resolve(cwd, script)) === path.resolve(root || '.')
+    ? detected.fixedScriptPorts?.[path.basename(script)] : null;
   const multi = composite(body) || composite(inspected) || shell;
   const available = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] || detected[`detected${rolePort[role]}`] || project[`${role}Port`] || project[`custom${rolePort[role]}`]);
   const dirRoles = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] && path.resolve(root || '.', detected[`${role}Dir`]) === cwd);
@@ -123,7 +126,7 @@ export function planLocalLaunch(project = {}, detected = project) {
     const sameRole = !multi && cli?.[0] === role && tokens;
     const rewritten = sameRole && rewrite(body, tokens, cli, pkg, custom ?? 1024);
     const inlineAssignment = /^(?:env\s+)?[A-Za-z_]\w*=/.test(inspected);
-    const envOnly = !inlineAssignment && (multi || Boolean(detected.portEnvKeys?.[role]) ||
+    const envOnly = !inlineAssignment && !fixedRoles?.includes(role) && (multi || Boolean(detected.portEnvKeys?.[role]) ||
       /^(?:npm|pnpm|yarn|bun|node|mvnw?|\.\/mvnw|gradlew?|\.\/gradlew|java)\b/.test(inspected));
     const support = rewritten ? 'cli+env' : envOnly ? 'env-only' : 'unsupported';
     localOverrideSupport[role] = support;
