@@ -157,7 +157,9 @@ export function planLocalLaunch(project = {}, detected = project) {
       if (envOverrideRoles.has(role) || !bindings.some(binding => binding.role === role)) launchPorts[`${role}Port`] = null;
     }
   }
-  return { command: finalCommand, env, activeRoles, bindings, launchPorts,
+  const entryRole = activeRoles.includes('frontend') ? 'frontend' : 'backend';
+  const entryPort = launchPorts[`${entryRole}Port`] ?? bindings.find(({ role }) => role === entryRole)?.port ?? null;
+  return { command: finalCommand, env, activeRoles, bindings, launchPorts, entryPort,
     configuredPorts, localOverrideSupport, envPortOverride: envOverrideRoles.size > 0,
     overrideSupport: activeRoles.length === 1 ? localOverrideSupport[activeRoles[0]] : activeRoles.length ? 'env-only' : 'none' };
 }

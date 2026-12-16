@@ -1038,12 +1038,11 @@ function setupIpc() {
   }
 
   function localLaunchConfig(project, plan) {
-    const expectedPort = plan.launchPorts.frontendPort ?? plan.launchPorts.backendPort;
-    // With a definite side in a partially overridden stack, keep the frontend
-    // as the entry point instead of accepting the first healthy backend URL.
-    const frontendEntryPort = plan.envPortOverride && plan.activeRoles.length > 1 && expectedPort
-      ? plan.bindings.find(({ role }) => role === 'frontend')?.port : undefined;
-    const port = frontendEntryPort ?? expectedPort;
+    const hasExpectedPort = Object.values(plan.launchPorts).some(Boolean);
+    // Keep discovery for fully ambiguous scripts; partial overrides use the
+    // same frontend entry as the list projection, not whichever side is ready first.
+    const port = hasExpectedPort ? plan.entryPort : null;
+    const frontendEntryPort = plan.envPortOverride && plan.activeRoles.length > 1 ? port : null;
     const saved = localEndpoint(project.frontendUrl);
     const bindingUrl = port ? projectPortUrl(saved?.url || '', port) : '';
     const envProbeUrls = plan.envPortOverride && !frontendEntryPort
@@ -1266,9 +1265,8 @@ function setupIpc() {
       let ready = false;
       let durationMs = 0;
       const savedUrl = project.frontendUrl || targetUrl;
-      const entryPort = docker ? ports.port : localConfig.frontendEntryPort ?? ports.port;
-      let resolvedOpenUrl = browserEndpoint(savedUrl, entryPort, ports.frontendUrl);
-      if (!docker && localPlan.envPortOverride && !entryPort && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
+      let resolvedOpenUrl = browserEndpoint(savedUrl, ports.port, ports.frontendUrl);
+      if (!docker && localPlan.envPortOverride && !ports.port && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
       const localOpenUrl = ({ ready, detectedUrl }) => {
         if (!resolvedOpenUrl) return localPlan.envPortOverride && !ready ? '' : detectedUrl || '';
         const expected = localEndpoint(resolvedOpenUrl);

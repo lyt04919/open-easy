@@ -608,6 +608,24 @@ test('invalid ports reject all writes and the whole batch; trusted detection dis
   assert.equal(store.getProjects().length, 0);
 });
 
+test('partial composite overrides keep the frontend port and path in the list URL', (t) => {
+  const { root, put } = fixture(t);
+  put('frontend/package.json', { scripts: { dev: 'vite --port 5173' } });
+  put('backend/package.json', { dependencies: { express: '5' }, scripts: { start: 'node server.js' } });
+  put('backend/.env', 'PORT=8000\n');
+  const project = { projectDir: root, devCommand: 'bash start.sh', frontendUrl: 'http://localhost:5173/app' };
+
+  const frontend = inspectProjectPorts({ ...project, customFrontendPort: 5200 });
+  assert.deepEqual(frontend.localPlan.launchPorts, { frontendPort: null, backendPort: 8000 });
+  assert.equal(frontend.port, 5200);
+  assert.equal(frontend.frontendUrl, 'http://localhost:5200/app');
+
+  const backend = inspectProjectPorts({ ...project, customBackendPort: 8200 });
+  assert.deepEqual(backend.localPlan.launchPorts, { frontendPort: 5173, backendPort: null });
+  assert.equal(backend.port, 5173);
+  assert.equal(backend.frontendUrl, 'http://localhost:5173/app');
+});
+
 test('projection keeps explicit health checks separate from the browser and warns about a local port mismatch', (t) => {
   const { root, put } = fixture(t);
   put('package.json', { scripts: { dev: 'vite' } });

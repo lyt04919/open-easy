@@ -37,8 +37,7 @@ export function inspectProjectPorts(project, local, inspected) {
   const launchDetection = hasLocal ? local : { detectedFrontendPort, detectedBackendPort };
   const localPlan = planLocalLaunch({ ...project, projectDir, frontendPort: legacyFrontend, backendPort: legacyBackend, devCommand }, launchDetection);
   const composePlan = buildComposeLaunchPlan(project, inspected || {});
-  const port = docker ? composePlan.effectivePorts.frontendPort ?? composePlan.effectivePorts.backendPort
-    : localPlan.launchPorts.frontendPort ?? localPlan.launchPorts.backendPort;
+  const port = docker ? composePlan.effectivePorts.frontendPort ?? composePlan.effectivePorts.backendPort : localPlan.entryPort;
   const bindingProject = { ...project, ...inspected, launchMode: mode, detectedFrontendPort, detectedBackendPort,
     processMode: mode, portSources, frontendPort: docker && inspected ? inspected.frontendPort : frontendPort,
     backendPort: docker && inspected ? inspected.backendPort : backendPort, localBindings: localPlan.bindings };
