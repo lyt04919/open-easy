@@ -69,6 +69,49 @@ test('diagnosis only suggests matching recovery', () => {
   }
 });
 
+test('local restart hands the lock to the actual start handler after the stop IPC', async () => {
+  const source = fs.readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8');
+  const handler = (name, nextDeclaration) => source.slice(source.indexOf(`async function ${name}(`), source.indexOf(`\n${nextDeclaration}(`));
+  const project = { id: 'local', name: 'Local', launchMode: 'local', status: 'running' };
+  const feedback = useLaunchFeedback();
+  const startingProjectIds = { value: new Set() };
+  const projectProgressText = { value: {} };
+  const calls = [];
+  let finishStart;
+  let notifyStarted;
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  const api = {
+    restartProject: async (id) => {
+      calls.push(['stop for restart', id]);
+      assert.ok(startingProjectIds.value.has(id));
+      return { success: true, stoppedForRestart: true };
+    },
+    startProject: (id) => {
+      calls.push(['start', id]);
+      return new Promise(resolve => { finishStart = resolve; notifyStarted(); });
+    }
+  };
+  const deps = { ...feedback, refreshGeneration: 0, projects: { value: [project] }, window: { electronAPI: api },
+    startingProjectIds, projectProgressText, projectStartErrors: { value: {} }, stoppingProjectIds: { value: new Set() },
+    startingText: { value: '' }, completeLaunch: feedback.finish, refreshProjects: async () => {} };
+  const { handleStartProject, handleRestartProject } = new Function(...Object.keys(deps), `
+    ${handler('handleStartProject', 'function handleRebuildStart')}
+    ${handler('handleRestartProject', 'async function handleSleepAll')}
+    return { handleStartProject, handleRestartProject };
+  `)(...Object.values(deps));
+  const restart = handleRestartProject(project);
+  await Promise.race([restart, started]);
+  assert.deepEqual(calls, [['stop for restart', 'local'], ['start', 'local']]);
+  assert.equal(startingProjectIds.value.has(project.id), true);
+  await handleStartProject(project); // A duplicate click must not acquire the new start lock.
+  assert.equal(calls.length, 2);
+  finishStart({ success: true, ready: true });
+  await restart;
+  assert.equal(project.status, 'running');
+  assert.equal(startingProjectIds.value.has(project.id), false);
+  assert.equal(projectProgressText.value[project.id], undefined);
+});
+
 test('parallel progress, duplicate prevention, failure retry and readiness recovery', () => {
   const f = useLaunchFeedback();
   assert.ok(f.begin('a', {}));

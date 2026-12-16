@@ -116,6 +116,7 @@ export function planLocalLaunch(project = {}, detected = project) {
   const launchPorts = { frontendPort: null, backendPort: null };
   const configuredPorts = { ...launchPorts };
   const bindings = [];
+  const envOverrideBindings = [];
   for (const role of activeRoles) {
     const suffix = rolePort[role];
     const custom = portNumber(project[`custom${suffix}`]);
@@ -141,14 +142,21 @@ export function planLocalLaunch(project = {}, detected = project) {
       for (const name of injected) env[name] = String(custom);
       if (rewritten) finalCommand = `${cd?.[0] || ''}${rewritten}`;
     }
-    // An env-only request is not proof that an opaque script listens there.
-    const spring = /^(?:(?:\.\/)?mvnw?\s+spring-boot:run|(?:\.\/)?gradlew?\s+bootRun|java\s+-jar)/.test(inspected);
-    const port = custom && (rewritten || (support === 'env-only' && spring && !/\s--server\.port[=\s]/.test(inspected))) ? custom : base;
+    const envOverride = custom && support === 'env-only';
+    const port = custom && (rewritten || envOverride) ? custom : base;
     launchPorts[`${role}Port`] = port;
-    const lowConfidence = port === base && /^(?:Go|Rust) 默认$/.test(detected.portSources?.[role] || '');
-    if (port && !lowConfidence) bindings.push({ port, role, source: detected.portSources?.[role] || 'local', overridable: support !== 'unsupported' });
+    const binding = { port, role, source: detected.portSources?.[role] || 'local', overridable: support !== 'unsupported' };
+    const lowConfidence = !envOverride && port === base && /^(?:Go|Rust) 默认$/.test(detected.portSources?.[role] || '');
+    if (port && !lowConfidence) bindings.push(binding);
+    if (envOverride) envOverrideBindings.push(binding);
   }
-  return { command: finalCommand, env, activeRoles, bindings, launchPorts, configuredPorts, localOverrideSupport,
+  // A composite script can ignore individual env keys. Reserve only the requested
+  // ports, and let readiness discover which of the script's listeners is usable.
+  const ambiguousOverride = activeRoles.length > 1 && envOverrideBindings.length > 0;
+  return { command: finalCommand, env, activeRoles,
+    bindings: ambiguousOverride ? envOverrideBindings : bindings,
+    launchPorts: ambiguousOverride ? { frontendPort: null, backendPort: null } : launchPorts,
+    configuredPorts, localOverrideSupport, envPortOverride: envOverrideBindings.length > 0,
     overrideSupport: activeRoles.length === 1 ? localOverrideSupport[activeRoles[0]] : activeRoles.length ? 'env-only' : 'none' };
 }
 

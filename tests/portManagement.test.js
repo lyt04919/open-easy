@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
+import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,15 +14,19 @@ import { inspectComposeFile, normalizePortEntry } from '../electron/services/com
 import { scanWorkspaceDirectory } from '../electron/services/portfolioScanner.js';
 import { buildComposeLaunchPlan, planLocalLaunch } from '../electron/services/portOverride.js';
 import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
-import { ConfigStore, PORT_VALIDATION_ERROR } from '../electron/services/store.js';
+import { ConfigStore, PORT_VALIDATION_ERROR, projectPortUrl } from '../electron/services/store.js';
 import { devProcessManager } from '../electron/services/devProcessManager.js';
-import { listAllOccupiedPorts } from '../electron/services/portDiagnostics.js';
+import { checkPortConflict, listAllOccupiedPorts } from '../electron/services/portDiagnostics.js';
+import { probeLocalReadiness } from '../electron/services/healthChecker.js';
 import {
   autoResolveBatchPortConflicts, collectOccupiedPorts, detectConfiguredPortConflicts,
   getEffectiveBindings, suggestAvailablePort
 } from '../shared/portConflictPlanner.js';
 
 const exec = promisify(execFile);
+const mainSource = fs.readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8');
+// Execute the production handlers with test dependencies, without starting Electron.
+const mainSection = (start, end) => mainSource.slice(mainSource.indexOf(start), mainSource.indexOf(end));
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-ports-'));
@@ -185,6 +190,32 @@ test('Compose ignores unrelated YAML numbers; pure API gets only a backend port 
   assert.deepEqual(inspectComposeFile(unrelated).hostPorts, []);
 });
 
+test('Compose shorthand references block port overrides on reuse, but escaped dollars are literal', (t) => {
+  const { put } = fixture(t);
+  put('.env', 'WEB_PORT=8080\n');
+  const web = 'services:\n  web:\n    ports: [\'${WEB_PORT:-8080}:80\']\n';
+  for (const [i, mapping] of ["    ports: ['9000:$WEB_PORT']", "    ports: ['$WEB_PORT:8081']",
+    "    ports: [{published: 9000, target: 81, host_ip: '$WEB_PORT'}]"].entries()) {
+    const file = put(`reused-${i}.yml`, `${web}  api:\n${mapping}\n`);
+    assert.equal(inspectComposeFile(file).composePortSupport.frontend, 'fixed', mapping);
+  }
+  const single = put('single.yml', "services:\n  web:\n    ports: ['$WEB_PORT:80']\n");
+  assert.equal(inspectComposeFile(single).composePortSupport.frontend, 'env');
+  assert.equal(inspectComposeFile(single).composePortEnvVars.frontend, 'WEB_PORT');
+  assert.equal(inspectComposeFile(single).frontendPort, 8080);
+  assert.equal(normalizePortEntry('$WEB_PORT:80').unresolved, true);
+  const long = normalizePortEntry({ published: '$WEB_PORT', target: '$TARGET', host_ip: '$HOST_IP' }, { WEB_PORT: '8080' });
+  assert.equal(long.host, 8080);
+  assert.equal(long.container, null);
+  assert.equal(long.unresolved, true);
+  assert.equal(normalizePortEntry('$HOST_IP:8080:80').unresolved, true);
+  const escaped = put('escaped.yml', `${web}  api:\n    ports: ['$$WEB_PORT:81']\n`);
+  assert.equal(inspectComposeFile(escaped).composePortSupport.frontend, 'env');
+  assert.equal(normalizePortEntry('$$WEB_PORT:80', { WEB_PORT: '8080' }).envVar, '');
+  assert.equal(normalizePortEntry('$${WEB_PORT}:80').unresolved, false);
+  assert.equal(normalizePortEntry('$$WEB_PORT:8080:80').hostIp, '$WEB_PORT');
+});
+
 test('Compose does not assign a role to unknown applications or allow CLI control variables as port overrides', (t) => {
   const { put } = fixture(t);
   const unknown = put('unknown.yml', "services:\n  app:\n    ports: ['8300:8000']\n");
@@ -250,6 +281,50 @@ test('Compose start, both rebuilds, restart, service and volume commands receive
   ].map((args) => prefix + args));
 });
 
+test('Compose restart recreates default mappings after clearing an override in a fresh session', async (t) => {
+  const { put } = fixture(t);
+  const composePath = put('compose.yml', "services:\n  web:\n    ports: ['${WEB_PORT_TEST:-8080}:80']\n");
+  const main = mainSection('const composeLaunchPorts =', 'function runtimePortFields(');
+  const orb = new URL('../electron/services/orbManager.js', import.meta.url).href;
+  const ports = new URL('../electron/services/projectPorts.js', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { promisify } from 'node:util';
+    import { inspectProjectPorts } from ${JSON.stringify(ports)};
+    const calls = [];
+    cp.execFile = () => { throw new Error('expected promisified execFile'); };
+    cp.execFile[promisify.custom] = async (bin, args) => {
+      calls.push([bin, args]);
+      return { stdout: '', stderr: '' };
+    };
+    syncBuiltinESMExports();
+    const { restartProject, restartService } = await import(${JSON.stringify(orb)});
+    ${main}
+    const composePath = process.argv[1];
+    const project = { composePath, customFrontendPort: 8180 };
+    assert.deepEqual(restartComposeOptions(project).extraEnv, { WEB_PORT_TEST: '8180' });
+    project.customFrontendPort = null;
+    assert.equal(composeLaunchPorts.size, 0);
+    const options = restartComposeOptions(project);
+    assert.deepEqual(options.extraEnv, {});
+    assert.equal(options.forceRecreate, true);
+    await restartProject(composePath, options);
+    rememberComposePorts(project);
+    assert.equal(restartComposeOptions(project).forceRecreate, false);
+    composeLaunchPorts.clear();
+    const res = await restartService(composePath, 'web', true, restartComposeOptions(project));
+    rememberComposePorts(project, res.service);
+    assert.equal(restartComposeOptions(project).forceRecreate, false);
+    assert.deepEqual(calls, [
+      ['docker', ['compose', '-f', composePath, 'up', '-d', '--force-recreate']],
+      ['docker', ['compose', '-f', composePath, 'up', '-d', '--force-recreate', 'web']]
+    ]);
+  `;
+  await exec(process.execPath, ['--input-type=module', '-e', script, composePath], { env: { ...process.env, CI: '1' } });
+});
+
 test('local launch rewrites Vite flags, preserves npm separator and uses only the active role', (t) => {
   const { root, put } = fixture(t);
   put('frontend/package.json', { scripts: { dev: 'vite --port=5173' } });
@@ -301,9 +376,72 @@ test('composite and package scripts get env-only treatment, without shared PORT 
     assert.equal(plan.env.SERVER_PORT, '8200');
     assert.equal(plan.env.VITE_PORT, '5200');
     assert.equal(plan.env.PORT, undefined);
-    assert.deepEqual(plan.launchPorts, { frontendPort: 5173, backendPort: 8000 });
+    assert.deepEqual(plan.launchPorts, { frontendPort: null, backendPort: null });
+    assert.deepEqual(plan.bindings.map(({ port }) => port), [5200, 8200]);
+    const partial = planLocalLaunch({ projectDir: root, devCommand, customBackendPort: 8200 }, detected);
+    assert.deepEqual(partial.bindings.map(({ port }) => port), [8200]);
   }
 });
+
+for (const composite of [false, true]) {
+  test(`real npm start passes main-process port preflight and HTTP readiness (${composite ? 'composite discovery' : 'env-only PORT override'})`, { timeout: 15000 }, async (t) => {
+    const { root, put } = fixture(t);
+    const reserved = http.createServer((_, res) => res.end('unrelated listener'));
+    await new Promise((resolve, reject) => reserved.once('error', reject).listen(0, '127.0.0.1', resolve));
+    t.after(() => close(reserved));
+    const oldPort = reserved.address().port;
+    const target = await listen();
+    const customPort = target.address().port;
+    await close(target);
+    put('package.json', { dependencies: { express: '5' }, scripts: { start: composite ? 'node server.cjs && cd frontend && npm run dev' : 'node server.cjs' } });
+    put('.env', `PORT=${oldPort}\n`);
+    if (composite) put('frontend/package.json', { devDependencies: { vite: '5' }, scripts: { dev: 'vite' } });
+    put('server.cjs', `
+      const http = require('node:http');
+      ${composite ? `console.log('Unrelated URL: http://127.0.0.1:${oldPort}');` : ''}
+      const server = http.createServer((_, res) => res.end('started by npm'));
+      setTimeout(() => server.listen(${composite ? '0' : `Number(process.env.PORT) || ${oldPort}`}, '127.0.0.1', () => {
+        ${composite ? "console.log('Listening on http://127.0.0.1:' + server.address().port);" : ''}
+      }), 600);
+    `);
+    const id = `real-npm-start-${composite}`;
+    t.after(() => devProcessManager.stop(id));
+    const project = { id, projectDir: root, devCommand: 'npm start', frontendUrl: `http://127.0.0.1:${oldPort}/health`,
+      customBackendPort: customPort };
+    const probes = [];
+    const deps = { fs, devProcessManager, projectPortUrl, checkPortConflict, inspectProjectPorts, probeLocalReadiness: (...args) => {
+      probes.push(args[0]);
+      return probeLocalReadiness(...args);
+    }, detectLocalProject, inspectProjectCompose: () => null,
+    store: { getSettings: () => ({ autoLaunchBrowser: false }) }, getProjectDir: (p) => p.projectDir,
+    mainWindow: null, isQuitting: false, canceledStarts: new Set(), stopComposeIfRunning: async () => {},
+    checkStart() {}, pushProjectLogChunk() {}, sendStartProgress() {}, updateTrayMenu() {} };
+    const launchProject = new Function(...Object.keys(deps), `
+      ${mainSection('  function localEndpoint(', '  startFromTray =')}
+      ${mainSection('  async function launchProject(', '  async function stopLauncherProject(')}
+      return launchProject;
+    `)(...Object.values(deps));
+    const detected = detectLocalProject(root);
+    assert.equal(detected.detectedBackendPort, oldPort);
+    const plan = planLocalLaunch(project, detected);
+    assert.deepEqual(plan.activeRoles, composite ? ['frontend', 'backend'] : ['backend']);
+    assert.deepEqual(plan.bindings.map(({ port }) => port), [customPort]);
+    assert.equal(plan.launchPorts.backendPort, composite ? null : customPort);
+    if (!composite) assert.equal(plan.env.PORT, String(customPort));
+    assert.equal((await checkPortConflict(oldPort, '127.0.0.1')).occupied, true);
+    assert.equal((await checkPortConflict(customPort, '127.0.0.1')).occupied, false);
+    const result = await launchProject({ id }, { ...project, readyTimeoutMs: 6500 });
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.ready, true, devProcessManager.getLogs(id));
+    const actual = new URL(result.detectedUrl);
+    if (!composite) assert.equal(Number(actual.port), customPort);
+    assert.notEqual(Number(actual.port), oldPort);
+    assert.ok(probes.some((url) => new URL(url).port === actual.port));
+    const response = await fetch(actual, { signal: AbortSignal.timeout(1000) });
+    assert.equal(await response.text(), 'started by npm');
+    assert.equal(devProcessManager.getStatus(id).readiness, 'ready');
+  });
+}
 
 test('real Vite child started through npm listens on the custom port, with strict mode and an immutable launch snapshot', { timeout: 15000 }, async (t) => {
   const { root, put } = fixture(t);

@@ -87,15 +87,29 @@ function portsDiffer(a, b) {
   return Boolean(a && b && (a.frontendPort !== b.frontendPort || a.backendPort !== b.backendPort));
 }
 
-function rememberComposePorts(project) {
-  const plan = inspectProjectPorts(project).composePlan;
-  composeLaunchPorts.set(plan.composePath, plan.effectivePorts);
+function rememberComposePorts(project, serviceName) {
+  const { composePlan: plan, projection } = inspectProjectPorts(project);
+  if (!serviceName) {
+    composeLaunchPorts.set(plan.composePath, plan.effectivePorts);
+    return;
+  }
+  // A service-scoped recreate does not apply pending port changes to other services.
+  const previous = composeLaunchPorts.get(plan.composePath);
+  const snapshot = {};
+  for (const role of ['frontend', 'backend']) {
+    const field = `${role}Port`;
+    snapshot[field] = projection[`${role}ServiceName`] === serviceName || plan.portSupport[role] !== 'env'
+      ? plan.effectivePorts[field] : previous?.[field];
+  }
+  composeLaunchPorts.set(plan.composePath, snapshot);
 }
 
 function restartComposeOptions(project) {
   const { composePlan } = inspectProjectPorts(project);
+  const snapshot = composeLaunchPorts.get(composePlan.composePath);
   return { overrideFile: composePlan.overrideFile, extraEnv: composePlan.env,
-    forceRecreate: portsDiffer(composeLaunchPorts.get(composePlan.composePath), composePlan.effectivePorts) };
+    forceRecreate: Object.values(composePlan.portSupport || {}).includes('env') &&
+      (!snapshot || portsDiffer(snapshot, composePlan.effectivePorts)) };
 }
 
 function runtimePortFields(dev, runtime, ports) {
@@ -1027,7 +1041,8 @@ function setupIpc() {
     const port = plan.launchPorts.frontendPort ?? plan.launchPorts.backendPort;
     const saved = localEndpoint(project.frontendUrl);
     const bindingUrl = port ? projectPortUrl(saved?.url || '', port) : '';
-    return { ...project, bindingUrl, bindings: plan.bindings, configuredPorts: plan.configuredPorts, launchPorts: plan.launchPorts };
+    const envProbeUrls = plan.envPortOverride ? plan.bindings.map(({ port }) => projectPortUrl(saved?.url || '', port)) : [];
+    return { ...project, bindingUrl, envProbeUrls, bindings: plan.bindings, configuredPorts: plan.configuredPorts, launchPorts: plan.launchPorts };
   }
 
   function browserEndpoint(saved, port, fallback = '') {
@@ -1042,8 +1057,9 @@ function setupIpc() {
     return { success: false, error: err.message, code: err.code, conflict: err.conflict };
   }
 
-  async function preflightLocalPort(id, { bindingUrl, healthCheckUrl, processMode, bindings = [], configuredPorts, launchPorts } = {}) {
-    if ((healthCheckUrl || processMode === 'background') && !localEndpoint(healthCheckUrl || bindingUrl)) {
+  async function preflightLocalPort(id, { bindingUrl, envProbeUrls = [], healthCheckUrl, processMode, bindings = [], configuredPorts, launchPorts } = {}) {
+    const bindingTarget = bindingUrl || envProbeUrls[0];
+    if ((healthCheckUrl || processMode === 'background') && !localEndpoint(healthCheckUrl || bindingTarget)) {
       throw launchError('HEALTH_CONFIG_REQUIRED', '请配置本地健康检查地址');
     }
     const state = devProcessManager.getStatus(id);
@@ -1055,7 +1071,7 @@ function setupIpc() {
     for (const { port, role } of bindings) {
       if (seen.has(port)) throw launchError('PORT_IN_USE', `启动命令的多个角色配置了相同端口 ${port}`, { conflict: { port, role } });
       seen.add(port);
-      const endpoint = localEndpoint(projectPortUrl(bindingUrl, port));
+      const endpoint = localEndpoint(projectPortUrl(bindingTarget, port));
       checkStart(id);
       const info = await checkPortConflict(port, endpoint?.host);
       checkStart(id);
@@ -1100,7 +1116,8 @@ function setupIpc() {
     };
     const timeout = Number(config.readyTimeoutMs);
     const deadline = started + (Number.isFinite(timeout) && timeout > 0 ? Math.max(1000, Math.min(timeout, 600000)) : 60000);
-    const hasTarget = configured || localEndpoint(fallbackUrl);
+    const envTargets = (config.envProbeUrls || []).map(localEndpoint).filter(Boolean);
+    const hasTarget = configured || envTargets.length || localEndpoint(fallbackUrl);
     let markStarted;
     const startedWithoutTarget = new Promise((resolve) => { markStarted = resolve; });
     let discovering = false;
@@ -1115,15 +1132,19 @@ function setupIpc() {
           throw launchError(occupied ? 'PORT_IN_USE' : 'PROCESS_EXITED', exit.error || (exit.signal
             ? `启动进程收到 ${exit.signal}` : `启动进程已退出（退出码 ${exit.code}）`));
         }
-        const target = configured || localEndpoint(detectedUrl) || localEndpoint(fallbackUrl);
-        if (!discovering && !target && !hasTarget && !background && performance.now() - started >= 800) {
+        const observed = localEndpoint(detectedUrl);
+        const targets = envTargets.length && !config.healthCheckUrl
+          ? [...new Map([configured, observed, ...envTargets].filter(Boolean).map((target) => [target.url, target])).values()]
+          : [configured || observed || localEndpoint(fallbackUrl)].filter(Boolean);
+        if (!discovering && !targets.length && !hasTarget && !background && performance.now() - started >= 800) {
           discovering = true;
           publish(null);
           handedOff = true;
           markStarted(result(null));
         }
-        if (discovering && target && state.readiness !== 'probing') publish('probing');
-        if (target && (!background || exit?.code === 0)) {
+        if (discovering && targets.length && state.readiness !== 'probing') publish('probing');
+        for (const target of targets) {
+          if (!current() || performance.now() >= deadline || (background && exit?.code !== 0)) break;
           const budget = Math.max(1, Math.floor(Math.min(1000, deadline - performance.now())));
           const healthy = (url) => probeLocalReadiness(url, budget, {
             strict: Boolean(config.healthCheckUrl), tcp: target.tcp
@@ -1148,10 +1169,15 @@ function setupIpc() {
           if (performance.now() < deadline && owned && current() && latest.running && (background ? latest.exit?.code === 0 : !latest.exit)) {
             publish('ready');
             // A URL mentioned in logs may belong to a dependency.
-            const observed = localEndpoint(detectedUrl);
-            if (observed && observed.port !== target.port) {
+            const latestObserved = localEndpoint(detectedUrl);
+            if (latestObserved && (latestObserved.port !== target.port ||
+                (envTargets.length && latestObserved.host !== target.host))) {
               detectedUrl = '';
               detectedPort = null;
+            }
+            if (envTargets.length && !config.healthCheckUrl && !detectedUrl && target.url !== configured?.url) {
+              detectedUrl = target.url;
+              detectedPort = target.port;
             }
             const url = fallbackUrl && !localEndpoint(fallbackUrl) ? fallbackUrl : detectedUrl || fallbackUrl;
             if (handedOff && current() && store.getSettings().autoLaunchBrowser !== false && isAllowedExternalUrl(url, 'web')) {
@@ -1227,6 +1253,15 @@ function setupIpc() {
       let durationMs = 0;
       const savedUrl = project.frontendUrl || targetUrl;
       let resolvedOpenUrl = browserEndpoint(savedUrl, ports.port, ports.frontendUrl);
+      if (!docker && localPlan.envPortOverride && !ports.port && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
+      const localOpenUrl = ({ ready, detectedUrl }) => {
+        if (!resolvedOpenUrl) return localPlan.envPortOverride && !ready ? '' : detectedUrl || '';
+        const expected = localEndpoint(resolvedOpenUrl);
+        const observed = localEndpoint(detectedUrl);
+        return ready && localPlan.envPortOverride && !project.healthCheckUrl &&
+          expected && observed && (expected.port !== observed.port || expected.host !== observed.host)
+          ? detectedUrl : resolvedOpenUrl;
+      };
       if (docker && inspected && isDatabaseOnly(inspected, savedUrl)) resolvedOpenUrl = '';
 
       if (storedProj?.projectType === 'app' || mode === 'app' || (storedProj?.appPath && !effectiveComposePath && !devCommand)) {
@@ -1268,7 +1303,7 @@ function setupIpc() {
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
-        if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        resolvedOpenUrl = localOpenUrl(devRes);
       } else if (mode === 'hybrid') {
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
           throw new Error('混合模式需要有效的 docker-compose.yml 来启动基础中间件');
@@ -1304,7 +1339,7 @@ function setupIpc() {
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
-        if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        resolvedOpenUrl = localOpenUrl(devRes);
       } else if (mode === 'docker-watch') {
         const current = devProcessManager.getStatus(id);
         if (current.running && current.watch) {
@@ -2059,7 +2094,10 @@ function setupIpc() {
 
   ipcMain.handle('service:restart', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await restartService(composePath, serviceName, store.getSettings().autoHealOrbStack, restartComposeOptions(composeConfigFor(composePath)));
+      const project = composeConfigFor(composePath);
+      const options = restartComposeOptions(project);
+      const res = await restartService(composePath, serviceName, store.getSettings().autoHealOrbStack, options);
+      if (options.forceRecreate || Object.keys(options.extraEnv).length) rememberComposePorts(project, res.service);
       updateTrayMenu();
       return res;
     } catch (err) {

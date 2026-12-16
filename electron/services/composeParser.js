@@ -60,21 +60,85 @@ function loadProjectEnvMap(dir, extraFiles = []) {
   return { envMap, combinedRaw, signature: mtimes.join('|') };
 }
 
-const variablePattern = /\$\{([A-Za-z_]\w*)(?:(:?[-+?])(.*?))?\}/g;
 const portValue = (value) => /^\d+$/.test(value) && +value > 0 && +value <= 65535 ? +value : null;
 
-function interpolateValue(val, envMap) {
-  return String(val ?? '').replace(variablePattern, (match, key, op, fallback) => {
-    const value = envMap[key];
+// Tokenize escapes first so the second dollar in $$VAR is never a reference.
+function* interpolationTokens(raw) {
+  const pattern = /\$\$|\$\{([A-Za-z_]\w*)(:?[-+?])?|\$([A-Za-z_]\w*)/g;
+  for (let match; (match = pattern.exec(raw));) {
+    const [prefix, braced, op, bare] = match;
+    let end = pattern.lastIndex;
+    let fallback = '';
+    if (braced) {
+      if (!op && raw[end] !== '}') continue;
+      let depth = 1;
+      for (; end < raw.length && depth; end++) {
+        if (raw[end] === '{') depth++;
+        else if (raw[end] === '}') depth--;
+      }
+      if (depth) continue;
+      fallback = raw.slice(pattern.lastIndex, end - 1);
+      pattern.lastIndex = end;
+    }
+    yield { start: match.index, end, key: braced || bare, op, fallback, escaped: prefix === '$$' };
+  }
+}
+
+function* variableReferences(raw) {
+  for (const { key, fallback } of interpolationTokens(raw)) {
+    if (!key) continue;
+    yield key;
+    yield* variableReferences(fallback);
+  }
+}
+
+function resolveValue(val, envMap) {
+  const raw = String(val ?? '');
+  let text = '';
+  let unresolved = false;
+  let cursor = 0;
+  for (const { start, end, key, op, fallback, escaped } of interpolationTokens(raw)) {
+    text += raw.slice(cursor, start);
+    cursor = end;
+    if (escaped) {
+      text += '$';
+      continue;
+    }
+    const value = Object.hasOwn(envMap, key) ? envMap[key] : undefined;
     const set = value !== undefined && (!op?.startsWith(':') || value !== '');
-    if (op?.endsWith('+')) return set ? fallback : '';
-    if (set) return value;
-    return op?.endsWith('-') ? fallback : match;
-  });
+    if ((op?.endsWith('+') && set) || (op?.endsWith('-') && !set)) {
+      const resolved = resolveValue(fallback, envMap);
+      text += resolved.text;
+      unresolved ||= resolved.unresolved;
+    } else if (!op?.endsWith('+')) {
+      text += set ? value : raw.slice(start, end);
+      unresolved ||= !set;
+    }
+  }
+  return { text: text + raw.slice(cursor), unresolved };
+}
+
+function interpolateValue(val, envMap) {
+  return resolveValue(val, envMap).text;
 }
 
 function splitPortFields(raw) {
-  return raw.split(/:(?![^{}]*\})(?![^\[\]]*\])/);
+  const fields = [];
+  let start = 0;
+  let braces = 0;
+  let brackets = 0;
+  for (let i = 0; i < raw.length; i++) {
+    const char = raw[i];
+    if (char === '{') braces++;
+    else if (char === '}') braces = Math.max(0, braces - 1);
+    else if (char === '[') brackets++;
+    else if (char === ']') brackets = Math.max(0, brackets - 1);
+    else if (char === ':' && !braces && !brackets) {
+      fields.push(raw.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return [...fields, raw.slice(start)];
 }
 
 export function normalizePortEntry(entry, envMap = {}) {
@@ -85,16 +149,17 @@ export function normalizePortEntry(entry, envMap = {}) {
   const published = String(long ? entry.published ?? '' : fields.at(-2) ?? '');
   const targetProtocol = long ? String(entry.target ?? '') : fields.at(-1);
   const [target, protocol = 'tcp'] = targetProtocol.split('/');
-  const hostIp = interpolateValue(long ? entry.host_ip : fields.slice(0, -2).join(':'), envMap);
-  const envVar = published.match(/^\$\{([A-Za-z_]\w*)(?::-.*?)?\}$/)?.[1] || '';
-  const hostValue = interpolateValue(published, envMap);
-  const targetValue = interpolateValue(target, envMap);
-  const container = portValue(targetValue);
-  if (container === null && !targetValue.includes('${')) return null;
+  const hostIp = resolveValue(long ? entry.host_ip : fields.slice(0, -2).join(':'), envMap);
+  const [token] = interpolationTokens(published);
+  const envVar = token?.start === 0 && token.end === published.length && (!token.op || token.op.endsWith('-')) ? token.key || '' : '';
+  const hostValue = resolveValue(published, envMap);
+  const targetValue = resolveValue(target, envMap);
+  const container = portValue(targetValue.text);
+  if (container === null && !targetValue.unresolved) return null;
   return {
-    host: portValue(hostValue), container, protocol: (long ? entry.protocol : protocol) === 'udp' ? 'udp' : 'tcp',
-    hostIp, raw, envVar, isDynamic: !published,
-    unresolved: [hostValue, targetValue].some((value) => value.includes('${'))
+    host: portValue(hostValue.text), container, protocol: (long ? entry.protocol : protocol) === 'udp' ? 'udp' : 'tcp',
+    hostIp: hostIp.text, raw, envVar, isDynamic: !published,
+    unresolved: hostValue.unresolved || targetValue.unresolved || hostIp.unresolved
   };
 }
 
@@ -227,17 +292,22 @@ function roleInfo(parsedServices, rawServices) {
     const service = candidates.find((s) => s.ports.some((p) => p.host !== null || p.envVar)) || candidates[0];
     const mapping = service?.ports.find((p) => !p.isDynamic && (p.host !== null || p.envVar));
     const key = mapping?.envVar;
-    const reused = key && parsedServices.some((other) => (rawServices?.[other.name]?.ports || []).some((entry) => {
-      const long = typeof entry === 'object' && entry !== null;
-      const fields = long ? [] : splitPortFields(String(entry));
-      const target = String(long ? entry.target : fields.at(-1));
-      const published = String(long ? entry.published : fields.at(-2));
-      const uses = (value) => [...value.matchAll(variablePattern)].some((match) => match[1] === key);
-      const hostIp = long ? entry.host_ip : fields.slice(0, -2).join(':');
-      return uses(target) || uses(String(hostIp ?? '')) || (other !== service && uses(published));
-    }));
-    const occurrences = key && service.ports.filter((port) => port.envVar === key).length;
-    const safe = isPortEnvKey(key) && !reused && occurrences === 1 && mapping.container !== null;
+    let occurrences = 0;
+    if (isPortEnvKey(key)) {
+      for (const { name } of parsedServices) {
+        for (const entry of rawServices?.[name]?.ports || []) {
+          const long = typeof entry === 'object' && entry !== null;
+          const fields = long ? [] : splitPortFields(String(entry));
+          const values = long ? [entry.published, entry.target, entry.host_ip] : fields;
+          for (const value of values) {
+            for (const reference of variableReferences(String(value ?? ''))) {
+              if (reference === key) occurrences++;
+            }
+          }
+        }
+      }
+    }
+    const safe = occurrences === 1 && mapping.container !== null;
     info[`${role}Port`] = mapping?.host ?? service?.ports.find((p) => p.host !== null)?.host ?? null;
     info[`${role}ServiceName`] = service?.name || '';
     info.composePortSupport[role] = safe ? 'env' : service?.ports.length ? 'fixed' : 'none';
@@ -308,7 +378,7 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
     const overrideDoc = parse(overrideContent);
     const extraEnvFiles = [doc, overrideDoc].flatMap((item) => Object.values(item?.services || {}).flatMap(collectServiceEnvFiles));
     const { envMap, combinedRaw: rootEnvRaw, signature: envSignature } = loadProjectEnvMap(dir, extraEnvFiles);
-    const runtimeKeys = [...new Set([...(content + '\n' + overrideContent).matchAll(variablePattern)].map((match) => match[1]))];
+    const runtimeKeys = [...new Set(variableReferences(content + '\n' + overrideContent))];
     const portEnv = Object.create(null);
     const dotenv = path.join(dir, '.env');
     if (fs.existsSync(dotenv)) parseEnvRaw(fs.readFileSync(dotenv, 'utf8'), portEnv);

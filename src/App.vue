@@ -1811,14 +1811,12 @@ async function handleRestartProject(project) {
   p.status = 'starting';
   projectProgressText.value = { ...projectProgressText.value, [p.id]: '正在重启...' };
 
+  let stoppedForRestart = false;
   try {
     const res = await window.electronAPI.restartProject(p.id, p.composePath || '');
-    if (res?.stoppedForRestart) {
-      dismiss(p.id);
-      await handleStartProject(p);
-      return;
-    }
-    completeLaunch(p.id, res);
+    stoppedForRestart = Boolean(res?.stoppedForRestart);
+    if (stoppedForRestart) dismiss(p.id);
+    else completeLaunch(p.id, res);
   } catch (err) {
     completeLaunch(p.id, { error: err.message });
   } finally {
@@ -1828,8 +1826,10 @@ async function handleRestartProject(project) {
     const nextProgress = { ...projectProgressText.value };
     delete nextProgress[p.id];
     projectProgressText.value = nextProgress;
-    await refreshProjects();
+    if (!stoppedForRestart) await refreshProjects();
   }
+  // Hand off only after restart cleanup; the new launch owns its own lock.
+  if (stoppedForRestart) await handleStartProject(p);
 }
 
 async function handleSleepAll() {
