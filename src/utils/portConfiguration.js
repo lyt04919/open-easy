@@ -94,6 +94,21 @@ export function previewPortDraft(item, draft) {
     if (port === undefined) continue;
     preview[role.custom] = port;
     if (port === null && item[role.custom] != null) preview[role.port] = item[role.detected] ?? null;
+
+    // Keep explicit command bindings for unedited roles and fixed bindings.
+    if (!Array.isArray(preview.localBindings) || port === (item[role.custom] ?? null)) continue;
+    if (preview.localBindings.some(binding => binding.role === role.id)) {
+      const nextPort = port ?? parsePortDraft(item[role.detected]);
+      preview.localBindings = preview.localBindings.flatMap(binding => {
+        if (binding.role !== role.id || !binding.overridable) return [binding];
+        return nextPort ? [{ ...binding, port: nextPort }] : [];
+      });
+    } else {
+      // An active role with no projected port can gain a binding from a draft.
+      const binding = getEffectiveBindings({ ...preview, launchMode: 'local', localBindings: undefined })
+        .find(binding => binding.role === role.id && binding.overridable);
+      if (binding) preview.localBindings = [...preview.localBindings, binding];
+    }
   }
   return preview;
 }

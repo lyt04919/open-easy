@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { autoResolveBatchPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
+import { autoResolveBatchPortConflicts, detectConfiguredPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
 import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, portRetryOccupiedSet, previewPortDraft, resolvePortConflictTarget, suggestPortRetry } from '../src/utils/portConfiguration.js';
 import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
 import { inspectComposeFile } from '../electron/services/composeParser.js';
@@ -51,7 +51,9 @@ test('Phase 2 failed scan import keeps selection and port draft; only edited cus
 });
 
 test('Phase 2 detail drafts preserve independently edited roles, explicit reset, and reject malformed input', () => {
-  const saved = service('local', { detectedFrontendPort: 5173, detectedBackendPort: 8000, customFrontendPort: 5200, frontendPort: 5200 });
+  const saved = service('local', { detectedFrontendPort: 5173, detectedBackendPort: 8000, customFrontendPort: 5200, frontendPort: 5200,
+    localBindings: [{ port: 5200, role: 'frontend', overridable: true }, { port: 8000, role: 'backend', overridable: true }]
+  });
   const draft = { frontend: '', backend: '8123' };
   assert.deepEqual(portDraftUpdates(saved, draft), { customFrontendPort: null, customBackendPort: 8123 });
   assert.deepEqual(getEffectiveBindings(previewPortDraft(saved, draft)).map(({ port }) => port), [5173, 8123]);
@@ -100,6 +102,48 @@ test('Phase 2 reselecting a linked project directory replaces old Compose detect
   assert.equal(store.getPortfolioItems()[0].projectDir, newDir);
 });
 
+test('pure JAR command bindings are projected to the conflict dialog and update live in port drafts', (t) => {
+  const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-jar-conflict-'));
+  t.after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(projectDir, 'app.jar'), '');
+  const project = { id: 'jar', projectDir, launchMode: 'local', devCommand: 'java -jar app.jar --server.port=8080' };
+  const { projection } = inspectProjectPorts(project);
+  const item = { ...project, ...projection };
+  assert.equal(item.backendPort, null, 'this port is only known from the explicit launch command');
+  assert.deepEqual(item.localBindings, [{ port: 8080, role: 'backend', source: 'local', overridable: true }]);
+  const target = resolvePortConflictTarget(item, undefined, '端口 8080 已被占用');
+  assert.equal(target.role, 'backend');
+  assert.equal(target.overridable, true);
+
+  const preview = previewPortDraft(item, { backend: '8081' });
+  const occupied = new Map([[8081, [{ id: 'other', name: 'Other service' }]]]);
+  assert.deepEqual(getEffectiveBindings(preview).map(({ port }) => port), [8081]);
+  assert.equal(detectConfiguredPortConflicts(item, occupied).hasConflict, false);
+  assert.equal(detectConfiguredPortConflicts(preview, occupied).backendConflicts[0]?.id, 'other');
+  assert.equal(item.localBindings[0].port, 8080);
+  for (const add of [true, false]) {
+    const updates = trustedPortUpdates({ ...item, customBackendPort: 8081 }, project, { add });
+    assert.ok(!Object.hasOwn(updates, 'localBindings'));
+    assert.equal(updates.customBackendPort, 8081);
+  }
+});
+
+test('local drafts retain unedited and fixed explicit bindings, and can add a port for an active role', () => {
+  const project = { devCommand: 'vite --port=5173 & java -jar app.jar --server.port=8080', detectedFrontendPort: 5173 };
+  const item = { ...project, ...inspectProjectPorts(project).projection };
+  const expected = [{ port: 5174, role: 'frontend', source: 'local', overridable: true },
+    { port: 8080, role: 'backend', source: 'local', overridable: false }];
+  assert.equal(item.backendPort, null);
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(item, { frontend: '5174' })), expected);
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(item, { frontend: '5174', backend: '8081' })), expected);
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(item, { frontend: '1e3' })), item.localBindings);
+
+  const unbound = { devCommand: 'node server.js' };
+  const projected = { ...unbound, ...inspectProjectPorts(unbound).projection };
+  assert.deepEqual(projected.localBindings, []);
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(projected, { frontend: '8081' })).map(({ port }) => port), [8081]);
+});
+
 test('retry identifies the conflicting role, reports ambiguity and respects mode support', () => {
   const project = service('dual');
   assert.deepEqual(resolvePortConflictTarget(project, { role: 'backend', port: 5173 }, '端口 5173 已被占用'), {
@@ -134,7 +178,10 @@ test('fixed Compose Redis and supplemental service bindings do not offer a front
     image: redis
     ports: ['6379:6379']
 `);
-  const project = { ...inspectComposeFile(composePath), composePath, launchMode: 'docker' };
+  const inspected = inspectComposeFile(composePath);
+  const config = { composePath, launchMode: 'docker', devCommand: 'java -jar app.jar --server.port=6379' };
+  const project = { ...config, ...inspectProjectPorts(config, undefined, inspected).projection };
+  assert.equal(project.localBindings[0]?.port, 6379, 'Docker must ignore conflicting local-mode bindings');
   assert.equal(project.composePortSupport.frontend, 'env');
   for (const [port, source] of [[6379, 'redis'], [9000, 'web'], [9999, undefined]]) {
     const error = `Bind for 0.0.0.0:${port} failed: port is already allocated`;
@@ -150,6 +197,9 @@ test('fixed Compose Redis and supplemental service bindings do not offer a front
   const frontend = resolvePortConflictTarget(project, { port: 8080 });
   assert.equal(frontend.role, 'frontend');
   assert.equal(frontend.overridable, true);
+  const preview = previewPortDraft(project, { frontend: '8081' });
+  assert.deepEqual(getEffectiveBindings(preview).map(({ port }) => port), [8081, 9000, 6379]);
+  assert.equal(resolvePortConflictTarget(preview, { port: 6379 }).overridable, false);
 });
 
 test('retry suggestions skip configured and listening ports, the failed binding, and wrap at 65535', () => {
