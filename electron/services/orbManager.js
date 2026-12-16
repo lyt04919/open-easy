@@ -2,9 +2,9 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { inspectComposeFile, invalidateComposeCache } from './composeParser.js';
+import { inspectComposeFile, invalidateComposeCache, resolveComposeOverride } from './composeParser.js';
 import { dumpDatabase, restoreDatabase } from './dbTransfer.js';
-import { resolveDirectoryPath } from './securityUtils.js';
+import { resolveDirectoryPath, shellQuoteArg } from './securityUtils.js';
 
 export { inspectComposeFile, invalidateComposeCache, dumpDatabase, restoreDatabase };
 
@@ -21,8 +21,8 @@ async function runBin(file, args = [], options = {}) {
     const { stdout, stderr } = await execFileAsync(file, args, {
       timeout: 15000,
       maxBuffer: 10 * 1024 * 1024,
-      env: EXEC_ENV,
-      ...options
+      ...options,
+      env: { ...EXEC_ENV, ...options.env }
     });
     return { stdout: stdout.trim(), stderr: stderr.trim(), error: null };
   } catch (error) {
@@ -345,14 +345,13 @@ export async function getBatchProjectsRuntimeStatus(composeFilePaths = []) {
  */
 export function buildComposeArgs(composeFilePath, overrideFile = '') {
   const args = ['compose', '-f', composeFilePath];
-  if (overrideFile) {
-    const dir = path.dirname(composeFilePath);
-    const resolved = path.isAbsolute(overrideFile) ? overrideFile : path.join(dir, overrideFile);
-    if (fs.existsSync(resolved)) {
-      args.push('-f', resolved);
-    }
-  }
+  const resolved = resolveComposeOverride(composeFilePath, overrideFile);
+  if (resolved) args.push('-f', resolved);
   return args;
+}
+
+export function buildComposeWatchCommand(composeFilePath, overrideFile) {
+  return `docker ${[...buildComposeArgs(composeFilePath, overrideFile), 'up', '--watch'].map(shellQuoteArg).join(' ')}`;
 }
 
 /**
@@ -364,7 +363,7 @@ export async function startProject(composeFilePath, options = {}) {
   const { stdout, stderr, error } = await runBin(
     'docker',
     [...baseArgs, 'up', '-d'],
-    { cwd: dir, timeout: 60000 }
+    { cwd: dir, timeout: 60000, env: options.extraEnv }
   );
 
   if (error) {
@@ -383,7 +382,7 @@ export async function stopProject(composeFilePath, options = {}) {
   const { stdout, stderr, error } = await runBin(
     'docker',
     [...baseArgs, 'stop'],
-    { cwd: dir, timeout: 30000 }
+    { cwd: dir, timeout: 30000, env: options.extraEnv }
   );
 
   if (error) {
@@ -401,8 +400,8 @@ export async function restartProject(composeFilePath, options = {}) {
   const baseArgs = buildComposeArgs(composeFilePath, options?.overrideFile || '');
   const { stdout, stderr, error } = await runBin(
     'docker',
-    [...baseArgs, 'restart'],
-    { cwd: dir, timeout: 45000 }
+    [...baseArgs, ...(options.forceRecreate || Object.keys(options.extraEnv || {}).length ? ['up', '-d', '--force-recreate'] : ['restart'])],
+    { cwd: dir, timeout: 45000, env: options.extraEnv }
   );
 
   if (error) {
@@ -415,7 +414,7 @@ export async function restartProject(composeFilePath, options = {}) {
 /**
  * Start a specific microservice inside a compose project
  */
-export async function startService(composeFilePath, serviceName, autoWake = true) {
+export async function startService(composeFilePath, serviceName, autoWake = true, options = {}) {
   if (!composeFilePath || !fs.existsSync(composeFilePath)) {
     throw new Error('未找到项目配置文件');
   }
@@ -426,12 +425,16 @@ export async function startService(composeFilePath, serviceName, autoWake = true
   if (!cleanSvc) {
     throw new Error('无效的服务名');
   }
+  if (typeof autoWake === 'object' && autoWake !== null) {
+    options = autoWake;
+    autoWake = options.autoWake ?? true;
+  }
   await ensureOrbRunning(autoWake);
   const dir = path.dirname(composeFilePath);
   const { stdout, stderr, error } = await runBin(
     'docker',
-    ['compose', '-f', composeFilePath, 'up', '-d', cleanSvc],
-    { cwd: dir, timeout: 60000 }
+    [...buildComposeArgs(composeFilePath, options.overrideFile), 'up', '-d', cleanSvc],
+    { cwd: dir, timeout: 60000, env: options.extraEnv }
   );
 
   if (error) {
@@ -444,7 +447,7 @@ export async function startService(composeFilePath, serviceName, autoWake = true
 /**
  * Stop a specific microservice inside a compose project
  */
-export async function stopService(composeFilePath, serviceName) {
+export async function stopService(composeFilePath, serviceName, options = {}) {
   if (!composeFilePath || !fs.existsSync(composeFilePath)) {
     throw new Error('未找到项目配置文件');
   }
@@ -458,8 +461,8 @@ export async function stopService(composeFilePath, serviceName) {
   }
   const { stdout, stderr, error } = await runBin(
     'docker',
-    ['compose', '-f', composeFilePath, 'stop', cleanSvc],
-    { cwd: dir, timeout: 30000 }
+    [...buildComposeArgs(composeFilePath, options.overrideFile), 'stop', cleanSvc],
+    { cwd: dir, timeout: 30000, env: options.extraEnv }
   );
 
   if (error) {
@@ -472,7 +475,7 @@ export async function stopService(composeFilePath, serviceName) {
 /**
  * Restart a specific microservice inside a compose project
  */
-export async function restartService(composeFilePath, serviceName, autoWake = true) {
+export async function restartService(composeFilePath, serviceName, autoWake = true, options = {}) {
   if (!composeFilePath || !fs.existsSync(composeFilePath)) {
     throw new Error('未找到项目配置文件');
   }
@@ -483,12 +486,16 @@ export async function restartService(composeFilePath, serviceName, autoWake = tr
   if (!cleanSvc) {
     throw new Error('无效的服务名');
   }
+  if (typeof autoWake === 'object' && autoWake !== null) {
+    options = autoWake;
+    autoWake = options.autoWake ?? true;
+  }
   await ensureOrbRunning(autoWake);
   const dir = path.dirname(composeFilePath);
   const { stdout, stderr, error } = await runBin(
     'docker',
-    ['compose', '-f', composeFilePath, 'restart', cleanSvc],
-    { cwd: dir, timeout: 45000 }
+    [...buildComposeArgs(composeFilePath, options.overrideFile), ...(options.forceRecreate || Object.keys(options.extraEnv || {}).length ? ['up', '-d', '--force-recreate'] : ['restart']), cleanSvc],
+    { cwd: dir, timeout: 45000, env: options.extraEnv }
   );
 
   if (error) {
@@ -511,23 +518,23 @@ async function withMiddlewareOperation(project, operation) {
   }
 }
 
-async function composeOutput(file, overrideFile, args) {
+async function composeOutput(file, overrideFile, args, extraEnv) {
   const { stdout, stderr, error } = await runBin(
     'docker', [...buildComposeArgs(file, overrideFile), ...args],
-    { cwd: path.dirname(file), timeout: 5000 }
+    { cwd: path.dirname(file), timeout: 5000, env: extraEnv }
   );
   if (error) throw new Error(stderr || stdout || error.message);
   return stdout;
 }
 
-async function composeContainers(file, overrideFile, args) {
-  const stdout = await composeOutput(file, overrideFile, ['ps', '--format', 'json', ...args]);
+async function composeContainers(file, overrideFile, args, extraEnv) {
+  const stdout = await composeOutput(file, overrideFile, ['ps', '--format', 'json', ...args], extraEnv);
   if (!stdout) return [];
   return stdout.startsWith('[') ? JSON.parse(stdout) : stdout.split('\n').map((line) => JSON.parse(line));
 }
 
-export async function composePublishesEndpoint(file, overrideFile, { host, port }) {
-  const containers = await composeContainers(file, overrideFile, ['--status', 'running', '--orphans=false']);
+export async function composePublishesEndpoint(file, overrideFile, { host, port }, extraEnv) {
+  const containers = await composeContainers(file, overrideFile, ['--status', 'running', '--orphans=false'], extraEnv);
   const addresses = host === 'localhost' ? ['127.0.0.1', '::1'] : [host.replace(/^\[|\]$/g, '')];
   return containers.some((container) =>
     isContainerForReadiness(container) &&
@@ -575,7 +582,7 @@ export async function startMiddlewareServices(composeFilePath, middlewareNames =
   if (Array.isArray(middlewareNames) && middlewareNames.length > 0) {
     targetServices = middlewareNames;
   } else {
-    const inspected = inspectComposeFile(composeFilePath);
+    const inspected = inspectComposeFile(composeFilePath, { overrideFile });
     if (inspected.databases && inspected.databases.length > 0) {
       targetServices = inspected.databases.map((d) => d.service);
     } else {
@@ -645,7 +652,7 @@ export async function startMiddlewareServices(composeFilePath, middlewareNames =
  * Streamingly rebuilds and starts a compose project (`docker compose up -d --build`)
  * without hitting short execFile timeouts on large builds.
  */
-export async function rebuildProjectStream(composeFilePath, { overrideFile = '', onLog = null } = {}) {
+export async function rebuildProjectStream(composeFilePath, { overrideFile = '', onLog = null, extraEnv } = {}) {
   const dir = path.dirname(composeFilePath);
   const baseArgs = buildComposeArgs(composeFilePath, overrideFile);
   const args = [...baseArgs, 'up', '-d', '--build'];
@@ -653,7 +660,7 @@ export async function rebuildProjectStream(composeFilePath, { overrideFile = '',
   return await new Promise((resolve, reject) => {
     const child = spawn('docker', args, {
       cwd: dir,
-      env: EXEC_ENV,
+      env: { ...EXEC_ENV, ...extraEnv },
       stdio: ['ignore', 'pipe', 'pipe']
     });
 
@@ -727,13 +734,13 @@ export async function pullProject(composeFilePath) {
 /**
  * Reset volumes and recreate containers (docker compose down -v && up -d)
  */
-export async function resetProjectVolumes(composeFilePath) {
+export async function resetProjectVolumes(composeFilePath, options = {}) {
   await ensureOrbRunning();
   const dir = path.dirname(composeFilePath);
   const { stdout: downOut, stderr: downErr, error: downError } = await runBin(
     'docker',
-    ['compose', '-f', composeFilePath, 'down', '-v'],
-    { cwd: dir, timeout: 30000 }
+    [...buildComposeArgs(composeFilePath, options.overrideFile), 'down', '-v'],
+    { cwd: dir, timeout: 30000, env: options.extraEnv }
   );
 
   if (downError) {
@@ -742,8 +749,8 @@ export async function resetProjectVolumes(composeFilePath) {
 
   const { stdout: upOut, stderr: upErr, error: upError } = await runBin(
     'docker',
-    ['compose', '-f', composeFilePath, 'up', '-d'],
-    { cwd: dir, timeout: 45000 }
+    [...buildComposeArgs(composeFilePath, options.overrideFile), 'up', '-d'],
+    { cwd: dir, timeout: 45000, env: options.extraEnv }
   );
 
   if (upError) {

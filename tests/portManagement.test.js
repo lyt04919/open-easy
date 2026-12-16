@@ -1,0 +1,470 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import { detectProjectPorts } from '../electron/services/portDetector.js';
+import { detectLocalProject } from '../electron/services/projectDetector.js';
+import { inspectComposeFile, normalizePortEntry } from '../electron/services/composeParser.js';
+import { scanWorkspaceDirectory } from '../electron/services/portfolioScanner.js';
+import { buildComposeLaunchPlan, planLocalLaunch } from '../electron/services/portOverride.js';
+import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
+import { ConfigStore, PORT_VALIDATION_ERROR } from '../electron/services/store.js';
+import { devProcessManager } from '../electron/services/devProcessManager.js';
+import { listAllOccupiedPorts } from '../electron/services/portDiagnostics.js';
+import {
+  autoResolveBatchPortConflicts, collectOccupiedPorts, detectConfiguredPortConflicts,
+  getEffectiveBindings, suggestAvailablePort
+} from '../shared/portConflictPlanner.js';
+
+const exec = promisify(execFile);
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-ports-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const put = (name, value) => {
+    const file = path.join(root, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value));
+    return file;
+  };
+  return { root, put };
+}
+
+function listen(port = 0) {
+  const server = net.createServer();
+  return new Promise((resolve, reject) => server.once('error', reject).listen(port, '127.0.0.1', () => resolve(server)));
+}
+const close = (server) => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
+
+for (const [name, backend, expected] of [
+  ['Spring Boot', { 'pom.xml': '<artifactId>spring-boot-starter-web</artifactId>', 'src/main/resources/application.yml': 'server:\n  port: ${SERVER_PORT:8088}' }, 8088],
+  ['FastAPI', { 'requirements.txt': 'fastapi\n', 'main.py': 'uvicorn.run(app, host="0.0.0.0", port=8123)' }, 8123],
+  ['Express', { 'package.json': { dependencies: { express: '5' }, scripts: { dev: 'node server.js' } }, '.env': 'PORT=3011\n' }, 3011],
+  ['Go', { 'go.mod': 'module example.test/app', 'config.yml': 'server:\n  port: 8212' }, 8212]
+]) {
+  test(`detects full stack Vite + ${name} without stopping after the first application`, (t) => {
+    const { root, put } = fixture(t);
+    put('frontend/package.json', { scripts: { dev: 'vite' }, devDependencies: { vite: '5' } });
+    put('frontend/vite.config.ts', 'export default { preview: { port: 9000 }, server: { hmr: { port: 8890 }, port: Number(env.VITE_PORT) || 5174 } };');
+    for (const [file, value] of Object.entries(backend)) put(`backend/${file}`, value);
+    put('frontend/.env.local', 'VITE_PORT=5191');
+    put('.env', 'PORT=5001');
+    const result = detectLocalProject(root);
+    assert.equal(result.frontendPort, 5191);
+    assert.equal(result.backendPort, expected);
+    assert.equal(result.frontendDir, 'frontend');
+    assert.equal(result.backendDir, 'backend');
+    assert.equal(result.portSources.frontend, 'frontend/vite.config.ts');
+    assert.equal(result.portEnvKeys.frontend, 'VITE_PORT');
+    assert.equal(result.portConfidence.backend, 'explicit');
+    if (name === 'Spring Boot') assert.equal(result.portEnvKeys.backend, 'SERVER_PORT');
+  });
+}
+
+test('backend-only projects have a backend port and browser URL, never a synthesized frontend', (t) => {
+  const { root, put } = fixture(t);
+  const entry = put('api/package.json', { scripts: { dev: 'node index.js' }, dependencies: { express: '5' } });
+  const dir = path.dirname(entry);
+  const info = detectLocalProject(dir);
+  assert.equal(info.frontendPort, null);
+  assert.equal(info.detectedBackendPort, 3000);
+  assert.equal(info.defaultUrl, 'http://localhost:3000');
+  const [candidate] = scanWorkspaceDirectory(root).candidates;
+  assert.equal(candidate.frontendPort, null);
+  assert.equal(candidate.backendPort, 3000);
+  assert.equal(candidate.portConfidence.backend, 'default');
+  assert.equal(candidate.localOverrideSupport.backend, 'env-only');
+});
+
+test('local config precedence, Spring profiles, and mtime cache invalidation', (t) => {
+  const { root, put } = fixture(t);
+  put('apps/web/package.json', { scripts: { dev: 'nuxt dev' }, dependencies: { nuxt: '3' } });
+  put('apps/web/.env', 'FRONTEND_PORT=3030\n');
+  put('apps/web/.env.development', 'FRONTEND_PORT=3031\n');
+  put('apps/web/.env.local', 'WEB_PORT=3032\n');
+  put('backend/pom.xml', '<artifactId>spring-boot-starter-web</artifactId>');
+  put('backend/src/main/resources/application.properties', 'server.port=8111');
+  put('backend/src/main/resources/application-dev.yml', 'server:\n  port: 8112');
+  let info = detectProjectPorts(root);
+  assert.equal(info.detectedFrontendPort, 3032);
+  assert.equal(info.detectedBackendPort, 8111);
+  put('backend/.env', 'SPRING_PROFILES_ACTIVE=dev\n');
+  put('apps/web/package.json', { scripts: { dev: 'nuxt dev -p=3040' } });
+  info = detectProjectPorts(root);
+  assert.equal(info.detectedFrontendPort, 3040);
+  assert.equal(info.detectedBackendPort, 8112);
+  assert.match(info.portSources.backend, /application-dev\.yml/);
+});
+
+test('local detector covers Astro, Angular, Rust and startup scripts; rejects oversized and escaping files', (t) => {
+  const { root, put } = fixture(t);
+  put('astro/astro.config.ts', 'export default { server: { port: 4322 } }');
+  put('angular/angular.json', { projects: { ui: { architect: { serve: { options: { port: 4222 } } } } } });
+  put('rust/Cargo.toml', '[package]\nname="rust"');
+  put('rust/Rocket.toml', '[default]\nport = 8211\n');
+  put('startup/start.sh', '#!/bin/sh\nuvicorn main:app --port 8456\n');
+  assert.equal(detectProjectPorts(path.join(root, 'astro')).detectedFrontendPort, 4322);
+  assert.equal(detectProjectPorts(path.join(root, 'angular')).detectedFrontendPort, 4222);
+  assert.equal(detectProjectPorts(path.join(root, 'rust')).detectedBackendPort, 8211);
+  assert.equal(detectProjectPorts(path.join(root, 'startup')).detectedBackendPort, 8456);
+  const outside = put('outside/vite.config.ts', 'export default { server: { port: 5555 } };');
+  put('safe/package.json', { scripts: { dev: 'vite' } });
+  put('safe/.env', 'FRONTEND_PORT=5588\n' + ' '.repeat(65536));
+  fs.symlinkSync(outside, path.join(root, 'safe/vite.config.ts'));
+  assert.equal(detectProjectPorts(path.join(root, 'safe')).detectedFrontendPort, 5173);
+  const plainJava = put('java/pom.xml', '<artifactId>some-library</artifactId>');
+  assert.equal(detectProjectPorts(path.dirname(plainJava)).detectedBackendPort, null);
+});
+
+const composeFixture = `services:
+  web:
+    ports: ['127.0.0.1:\${WEB_HOST:-5173}:80', '9999']
+  api:
+    ports:
+      - target: 8000
+        published: '\${API_HOST}'
+        protocol: udp
+  postgres:
+    image: postgres:16
+    ports: ['5432:5432']
+`;
+
+test('Compose records raw mappings, placeholders, unresolved and dynamic ports before interpolation', (t) => {
+  const { put } = fixture(t);
+  const base = put('compose.yml', composeFixture);
+  const info = inspectComposeFile(base);
+  assert.deepEqual(info.hostPorts, [5173, 5432]);
+  assert.deepEqual(info.composePortEnvVars, { frontend: 'WEB_HOST', backend: 'API_HOST' });
+  assert.deepEqual(info.composePortSupport, { frontend: 'env', backend: 'env' });
+  assert.deepEqual(info.parsedServices[0].ports[0], {
+    host: 5173, container: 80, protocol: 'tcp', hostIp: '127.0.0.1', raw: '127.0.0.1:${WEB_HOST:-5173}:80',
+    envVar: 'WEB_HOST', isDynamic: false, unresolved: false
+  });
+  assert.deepEqual(normalizePortEntry(8080), { host: null, container: 8080, protocol: 'tcp', hostIp: '', raw: '8080', envVar: '', isDynamic: true, unresolved: false });
+  assert.equal(info.parsedServices[1].ports[0].unresolved, true);
+  assert.equal(info.parsedServices[1].ports[0].protocol, 'udp');
+  assert.equal(info.parsedServices[2].role, 'middleware');
+  assert.deepEqual(normalizePortEntry('[::1]:4500:80').hostIp, '[::1]');
+});
+
+test('Compose merges overrides per service, deduplicates mappings and rejects out-of-directory files', (t) => {
+  const { root, put } = fixture(t);
+  const base = put('compose.yml', composeFixture);
+  put('dev.yml', `services:\n  web:\n    ports: ['127.0.0.1:\${WEB_HOST:-5173}:80', '8181:81']\n    environment: [FEATURE=on]\n`);
+  const plain = inspectComposeFile(base);
+  const one = inspectComposeFile(base, { overrideFile: 'dev.yml' });
+  assert.strictEqual(inspectComposeFile(base), plain);
+  assert.strictEqual(inspectComposeFile(base, { overrideFile: 'dev.yml' }), one);
+  assert.deepEqual(one.hostPorts, [5173, 8181, 5432]);
+  assert.ok(one.parsedServices[0].environment.includes('FEATURE=on'));
+  put('dev.yml', 'services:\n  web:\n    ports: [\'8183:81\']');
+  assert.deepEqual(inspectComposeFile(base, { overrideFile: 'dev.yml' }).hostPorts, [5173, 8183, 5432]);
+  const external = put('outside/no.yml', 'services:\n  api:\n    ports: [\'8111:81\']');
+  fs.symlinkSync(external, path.join(root, 'escape.yml'));
+  assert.strictEqual(inspectComposeFile(base, { overrideFile: 'escape.yml' }), plain);
+});
+
+test('Compose ignores unrelated YAML numbers; pure API gets only a backend port and shared/target variables are fixed', (t) => {
+  const { put } = fixture(t);
+  const api = put('api.yml', `services:\n  api:\n    ports: ['8080:8080']\n  postgres:\n    image: postgres:16\n    ports: ['5432:5432']\n`);
+  const result = inspectComposeFile(api);
+  assert.equal(result.frontendPort, null);
+  assert.equal(result.backendPort, 8080);
+  assert.equal(result.defaultUrl, 'http://localhost:8080');
+  assert.equal(result.composePortSupport.backend, 'fixed');
+  const shared = put('shared.yml', `services:\n  web:\n    ports: ['\${P:-8044}:80']\n  api:\n    ports: ['\${P:-8044}:\${B:-81}']\n  gateway:\n    ports: ['\${B:-8045}:82']\n`);
+  assert.deepEqual(inspectComposeFile(shared).composePortSupport, { frontend: 'fixed', backend: 'fixed' });
+  const target = put('target.yml', `services:\n  api:\n    ports: ['\${PORT_X:-8044}:\${PORT_X:-81}']\n`);
+  assert.equal(inspectComposeFile(target).composePortSupport.backend, 'fixed');
+  const unrelated = put('none.yml', 'services:\n  api:\n    command: [12345]\n    expose: [23456]\n');
+  assert.deepEqual(inspectComposeFile(unrelated).hostPorts, []);
+});
+
+test('Compose does not assign a role to unknown applications or allow CLI control variables as port overrides', (t) => {
+  const { put } = fixture(t);
+  const unknown = put('unknown.yml', "services:\n  app:\n    ports: ['8300:8000']\n");
+  const result = inspectComposeFile(unknown);
+  assert.equal(result.frontendPort, null);
+  assert.equal(result.backendPort, null);
+  assert.equal(result.defaultUrl, 'http://localhost:8300');
+  const controlled = put('controlled.yml', "services:\n  api:\n    ports: ['${COMPOSE_PROJECT_NAME:-8301}:8000']\n");
+  assert.equal(inspectComposeFile(controlled).composePortSupport.backend, 'fixed');
+});
+
+test('Compose plans replace old host ports, retain middleware and skip unsupported overrides', (t) => {
+  const { put } = fixture(t);
+  const composePath = put('compose.yml', composeFixture);
+  const info = inspectComposeFile(composePath);
+  const item = { composePath, launchMode: 'docker-watch', customFrontendPort: 5199, customBackendPort: 8180 };
+  const plan = buildComposeLaunchPlan(item, info);
+  assert.deepEqual(plan.env, { WEB_HOST: '5199', API_HOST: '8180' });
+  assert.deepEqual(plan.effectivePorts, { frontendPort: 5199, backendPort: 8180, hostPorts: [5199, 8180, 5432] });
+  assert.deepEqual(getEffectiveBindings({ ...item, ...info }).map((b) => b.port), [5199, 8180, 5432]);
+  const fixed = put('fixed.yml', `services:\n  web:\n    ports: ['5173:80']\n`);
+  const fixedPlan = buildComposeLaunchPlan({ ...item, composePath: fixed }, inspectComposeFile(fixed));
+  assert.deepEqual(fixedPlan.env, {});
+  assert.deepEqual(fixedPlan.effectivePorts.hostPorts, [5173]);
+});
+
+test('Compose start, both rebuilds, restart, service and volume commands receive the same env and override', async (t) => {
+  const { root, put } = fixture(t);
+  const composePath = put('compose.yml', composeFixture);
+  const overrideFile = put('dev.yml', 'services: {}');
+  put('docker', '#!/bin/sh\n[ -n "$PATH" ] || exit 4\nprintf \'%s\\n\' "$WEB_HOST|$API_HOST|$*" >> "$COMPOSE_TEST_LOG"\n');
+  fs.chmodSync(path.join(root, 'docker'), 0o755);
+  const log = path.join(root, 'calls');
+  const orb = new URL('../electron/services/orbManager.js', import.meta.url).href;
+  const url = new URL('../electron/services/portOverride.js', import.meta.url).href;
+  const parser = new URL('../electron/services/composeParser.js', import.meta.url).href;
+  const script = `
+    import assert from 'node:assert/strict';
+    import * as orb from ${JSON.stringify(orb)};
+    import { buildComposeLaunchPlan } from ${JSON.stringify(url)};
+    import { inspectComposeFile } from ${JSON.stringify(parser)};
+    const [composePath, override, bin, log] = process.argv.slice(1);
+    const item = { composePath, composeOverride: override, customFrontendPort: 5199, customBackendPort: 8180 };
+    const plan = buildComposeLaunchPlan(item, inspectComposeFile(composePath, { overrideFile: override }));
+    const options = { overrideFile: plan.overrideFile, extraEnv: { ...plan.env, PATH: bin, COMPOSE_TEST_LOG: log } };
+    await orb.startProject(composePath, options);
+    await orb.rebuildProject(composePath, options);
+    await orb.rebuildProjectStream(composePath, options);
+    await orb.restartProject(composePath, options);
+    await orb.startService(composePath, 'web', options);
+    await orb.restartService(composePath, 'api', options);
+    await orb.resetProjectVolumes(composePath, options);
+    const command = orb.buildComposeWatchCommand(composePath, plan.overrideFile);
+    assert.match(command, /'up' '--watch'$/);
+    assert.ok(command.includes(plan.overrideFile));
+    (await import('node:child_process')).execSync(command, { env: { ...process.env, ...options.extraEnv } });
+  `;
+  await exec(process.execPath, ['--input-type=module', '-e', script, composePath, overrideFile, root, log], { env: { ...process.env, CI: '1' } });
+  const prefix = `5199|8180|compose -f ${composePath} -f ${fs.realpathSync(overrideFile)} `;
+  assert.deepEqual(fs.readFileSync(log, 'utf8').trim().split('\n'), [
+    'up -d', 'up -d --build', 'up -d --build', 'up -d --force-recreate', 'up -d web',
+    'up -d --force-recreate api', 'down -v', 'up -d', 'up --watch'
+  ].map((args) => prefix + args));
+});
+
+test('local launch rewrites Vite flags, preserves npm separator and uses only the active role', (t) => {
+  const { root, put } = fixture(t);
+  put('frontend/package.json', { scripts: { dev: 'vite --port=5173' } });
+  const project = { projectDir: root, customFrontendPort: 5182, customBackendPort: 8182 };
+  const detected = { frontendDir: 'frontend', backendDir: 'backend', detectedFrontendPort: 5173, detectedBackendPort: 8000,
+    portEnvKeys: { frontend: 'MY_VITE_PORT', backend: 'MY_API_PORT' } };
+  const direct = planLocalLaunch({ ...project, devCommand: 'vite -p=5173 --strictPort=false --host 0.0.0.0' }, detected);
+  assert.equal(direct.command, 'vite --host 0.0.0.0 --port 5182 --strictPort');
+  const npm = planLocalLaunch({ ...project, devCommand: 'cd frontend && npm run dev -- --host 0.0.0.0 -p 5174' }, detected);
+  assert.equal(npm.command, 'cd frontend && npm run dev -- --host 0.0.0.0 --port 5182 --strictPort');
+  assert.deepEqual(npm.activeRoles, ['frontend']);
+  assert.deepEqual(npm.bindings.map(({ port, role }) => [role, port]), [['frontend', 5182]]);
+  assert.equal(npm.env.MY_VITE_PORT, '5182');
+  assert.equal(npm.env.PORT, '5182');
+  assert.equal(npm.env.MY_API_PORT, undefined);
+  assert.deepEqual(npm.launchPorts, { frontendPort: 5182, backendPort: null });
+});
+
+test('local backend overrides preserve Django host, replace Flask/Uvicorn flags and never consume frontend custom port', () => {
+  for (const [command, expected] of [
+    ['python3 manage.py runserver 0.0.0.0:8000 --noreload', 'python3 manage.py runserver 0.0.0.0:8211 --noreload'],
+    ['python3 manage.py runserver --noreload', 'python3 manage.py runserver 8211 --noreload'],
+    ['uvicorn main:app --port=8000 --reload', 'uvicorn main:app --reload --port 8211'],
+    ['flask run -p 5000', 'flask run --port 8211']
+  ]) {
+    const plan = planLocalLaunch({ devCommand: command, customFrontendPort: 5500, customBackendPort: 8211 });
+    assert.equal(plan.command, expected);
+    assert.deepEqual(plan.activeRoles, ['backend']);
+    assert.equal(plan.env.PORT, '8211');
+    assert.equal(plan.env.VITE_PORT, undefined);
+  }
+  const spring = planLocalLaunch({ devCommand: './mvnw spring-boot:run', customBackendPort: 8222 });
+  assert.equal(spring.env.SERVER_PORT, '8222');
+  assert.equal(spring.overrideSupport, 'env-only');
+  assert.equal(spring.launchPorts.backendPort, 8222);
+});
+
+test('composite and package scripts get env-only treatment, without shared PORT or cross-role injection', (t) => {
+  const { root, put } = fixture(t);
+  put('package.json', { scripts: { dev: 'concurrently "vite" "uvicorn main:app"' } });
+  const detected = { frontendDir: 'web', backendDir: 'api', detectedFrontendPort: 5173, detectedBackendPort: 8000,
+    portEnvKeys: { frontend: 'PORT', backend: 'VITE_PORT' } };
+  for (const devCommand of ['vite --port 5173 ; uvicorn main:app', 'npm run dev', 'bash ./start.sh']) {
+    const plan = planLocalLaunch({ projectDir: root, devCommand, customFrontendPort: 5200, customBackendPort: 8200 }, detected);
+    assert.equal(plan.command, devCommand);
+    assert.equal(plan.overrideSupport, 'env-only');
+    assert.deepEqual(plan.activeRoles, ['frontend', 'backend']);
+    assert.equal(plan.env.FRONTEND_PORT, '5200');
+    assert.equal(plan.env.SERVER_PORT, '8200');
+    assert.equal(plan.env.VITE_PORT, '5200');
+    assert.equal(plan.env.PORT, undefined);
+    assert.deepEqual(plan.launchPorts, { frontendPort: 5173, backendPort: 8000 });
+  }
+});
+
+test('real Vite child started through npm listens on the custom port, with strict mode and an immutable launch snapshot', { timeout: 15000 }, async (t) => {
+  const { root, put } = fixture(t);
+  const reserved = await listen();
+  const target = await listen();
+  const oldPort = reserved.address().port;
+  const customPort = target.address().port;
+  await close(target);
+  t.after(() => close(reserved));
+  const vite = fs.realpathSync(new URL('../node_modules/.bin/vite', import.meta.url));
+  fs.mkdirSync(path.join(root, 'node_modules/.bin'), { recursive: true });
+  fs.symlinkSync(vite, path.join(root, 'node_modules/.bin/vite'));
+  put('index.html', '<h1>Port test</h1>');
+  put('package.json', { scripts: { dev: `vite --port ${oldPort} --host 127.0.0.1` } });
+  // Keep the old port occupied: a launch that ignores the appended override cannot pass.
+  const id = 'port-management-real-vite';
+  const plan = planLocalLaunch({ projectDir: root, devCommand: 'npm run dev -- --clearScreen false', customFrontendPort: customPort }, detectProjectPorts(root));
+  assert.match(plan.command, /--strictPort$/);
+  await devProcessManager.start({ id, cwd: root, ...plan });
+  t.after(() => devProcessManager.stop(id));
+  plan.launchPorts.frontendPort = oldPort;
+  let response;
+  for (let i = 0; i < 80 && !response && devProcessManager.getStatus(id).running; i++) {
+    response = await fetch(`http://127.0.0.1:${customPort}`, { signal: AbortSignal.timeout(300) }).catch(() => null);
+    if (!response) await delay(100);
+  }
+  assert.ok(response?.ok, devProcessManager.getLogs(id));
+  assert.match(await response.text(), /Port test/);
+  assert.equal(devProcessManager.getStatus(id).launchPorts.frontendPort, customPort);
+});
+
+test('Store keeps a single authority, mirrors both sides in exactly one save and clears custom values', (t) => {
+  const { root } = fixture(t);
+  const store = new ConfigStore(path.join(root, 'config.json'));
+  const project = store.addProject({ id: 'web', projectDir: '/tmp/ports-web', detectedFrontendPort: 5173, detectedBackendPort: 8000,
+    frontendUrl: 'https://127.0.0.1:5173/admin' });
+  const item = store.addPortfolioItem({ id: 'portfolio', linkedProjectId: project.id, projectDir: project.projectDir });
+  const second = store.addPortfolioItem({ id: 'second', projectDir: '/tmp/second' });
+  store.updatePortfolioItem(second.id, { linkedProjectId: project.id });
+  let saves = 0;
+  const save = store.save.bind(store);
+  store.save = () => { saves++; save(); };
+  store.updatePortfolioItem(item.id, { customFrontendPort: 5180, customBackendPort: 8180, devCommand: 'vite' });
+  assert.equal(saves, 1);
+  assert.equal(project.frontendUrl, 'https://127.0.0.1:5180/admin');
+  for (const row of [project, item, second]) {
+    assert.equal(row.frontendPort, 5180);
+    assert.equal(row.backendPort, 8180);
+    assert.equal(row.devCommand, 'vite');
+  }
+  store.updateProject(project.id, { customFrontendPort: null, customBackendPort: null });
+  assert.equal(saves, 2);
+  for (const row of [project, item, second]) {
+    assert.equal(row.frontendPort, 5173);
+    assert.equal(row.backendPort, 8000);
+    assert.equal(row.frontendUrl, 'https://127.0.0.1:5173/admin');
+  }
+  store.updateProject(project.id, { customFrontendPort: 5280, frontendUrl: 'https://admin.example.test/path' });
+  store.updateProject(project.id, { customFrontendPort: null, detectedFrontendPort: null });
+  assert.equal(project.frontendPort, null);
+  assert.equal(project.frontendUrl, 'https://admin.example.test/path');
+});
+
+test('Store adopts unclaimed custom fields on first link and never matches different Compose files by directory', (t) => {
+  const { root } = fixture(t);
+  const store = new ConfigStore(path.join(root, 'config.json'));
+  const web = store.addProject({ id: 'web', projectDir: '/tmp/stack', composePath: '/tmp/stack/web.yml', customFrontendPort: 5199 });
+  store.addProject({ id: 'api', projectDir: '/tmp/stack', composePath: '/tmp/stack/api.yml' });
+  const item = store.addPortfolioItem({ id: 'p-web', projectDir: '/tmp/stack', composePath: '/tmp/stack/web.yml', customFrontendPort: 5200, customBackendPort: 8250 });
+  const updated = store.updatePortfolioItem(item.id, { linkedProjectId: 'web' });
+  assert.equal(updated.customFrontendPort, 5199);
+  assert.equal(web.customBackendPort, 8250);
+  store.syncLauncherProjectsToPortfolio();
+  assert.equal(store.getPortfolioItems().length, 2);
+  assert.equal(store.getPortfolioItems().find((p) => p.linkedProjectId === 'api').composePath, '/tmp/stack/api.yml');
+  const manual = store.addPortfolioItem({ name: 'Manual', frontendUrl: 'http://localhost:4111/hello' });
+  assert.equal(manual.frontendPort, 4111);
+  store.updatePortfolioItem(manual.id, { frontendUrl: 'http://localhost:4112/hello' });
+  assert.equal(manual.frontendPort, 4112);
+});
+
+test('invalid ports reject all writes and the whole batch; trusted detection discards renderer metadata', (t) => {
+  const { root, put } = fixture(t);
+  const store = new ConfigStore(path.join(root, 'config.json'));
+  const dir = path.dirname(put('frontend/package.json', { scripts: { dev: 'vite' } }));
+  const updates = trustedPortUpdates({ projectDir: dir, detectedFrontendPort: 9999, portEnvKeys: { frontend: 'PATH' }, hostPorts: [9999] }, {}, { add: true });
+  assert.equal(updates.detectedFrontendPort, 5173);
+  assert.equal(updates.portEnvKeys, undefined);
+  assert.equal(updates.hostPorts, undefined);
+  for (const port of [0, -1, 65536, 0.5, '8000', 'oops', NaN, Infinity]) {
+    assert.throws(() => store.addProject({ id: 'invalid', customFrontendPort: port }), { message: PORT_VALIDATION_ERROR });
+    assert.throws(() => store.addPortfolioItemsBatch([{ name: 'valid' }, { name: 'invalid', customBackendPort: port }]), { message: PORT_VALIDATION_ERROR });
+    assert.throws(() => trustedPortUpdates({ frontendPort: port }), { message: PORT_VALIDATION_ERROR });
+  }
+  assert.equal(store.getProjects().length, 0);
+  assert.equal(store.getPortfolioItems().length, 0);
+  assert.throws(() => store.importConfig(JSON.stringify({ projects: [{ id: 'ok', projectDir: dir }, { id: 'bad', customBackendPort: 0 }] })), /端口号/);
+  assert.equal(store.getProjects().length, 0);
+});
+
+test('projection keeps explicit health checks separate from the browser and warns about a local port mismatch', (t) => {
+  const { root, put } = fixture(t);
+  put('package.json', { scripts: { dev: 'vite' } });
+  const project = { projectDir: root, customFrontendPort: 5200,
+    healthCheckUrl: 'http://localhost:5173/health', frontendUrl: 'https://my-app.orb.local/admin' };
+  const result = inspectProjectPorts(project);
+  assert.equal(result.frontendUrl, project.frontendUrl);
+  assert.equal(result.projection.healthCheckPortMismatch, true);
+  assert.equal(result.projection.frontendPort, 5200);
+  assert.equal(result.projection.detectedFrontendPort, 5173);
+  assert.equal(inspectProjectPorts({ ...project, healthCheckUrl: 'http://127.0.0.1:5200/health' }).projection.healthCheckPortMismatch, false);
+});
+
+test('mode-aware conflicts account for authoritative aliases, active roles and middleware only in hybrid', (t) => {
+  const { put } = fixture(t);
+  const composePath = put('compose.yml', composeFixture);
+  const inspected = inspectComposeFile(composePath);
+  const project = { ...inspected, id: 'launcher', name: 'Launcher', composePath, launchMode: 'local', activeRoles: ['frontend'], frontendPort: 5173, backendPort: 8011 };
+  const mirror = { ...project, id: 'portfolio', linkedProjectId: project.id, frontendPort: 5199 };
+  const occupied = collectOccupiedPorts([project], [mirror]);
+  assert.deepEqual([...occupied.keys()], [5173]);
+  const inferred = { ...project, activeRoles: undefined, devCommand: 'cd frontend && npm run dev' };
+  assert.deepEqual(getEffectiveBindings(inferred).map((binding) => binding.port), [5173]);
+  const target = { id: 'target', launchMode: 'local', frontendPort: 5173, backendPort: 5173 };
+  const conflicts = detectConfiguredPortConflicts(target, occupied);
+  assert.equal(conflicts.samePortConflict, true);
+  assert.equal(conflicts.hasConflict, true);
+  assert.equal(conflicts.frontendConflicts[0].name, 'Launcher');
+  assert.deepEqual([...collectOccupiedPorts([project], [mirror], { excludeIds: ['launcher'] })], []);
+  assert.deepEqual(getEffectiveBindings({ ...project, launchMode: 'hybrid' }).map((b) => b.port), [5432, 5173]);
+});
+
+test('batch planner reserves fixed, unchanged and opposite-side ports; reports fixed and exhausted conflicts', () => {
+  const existing = new Map([[5173, [{ id: 'existing', name: 'Existing' }]]]);
+  const fixed = { id: 'fixed', launchMode: 'docker', frontendPort: 5174, composePortSupport: { frontend: 'fixed' } };
+  const fixedConflict = { ...fixed, id: 'fixed-conflict', frontendPort: 5173 };
+  const both = { id: 'both', launchMode: 'local', frontendPort: 5173, backendPort: 5175 };
+  const unchanged = { id: 'unchanged', launchMode: 'local', frontendPort: 5176 };
+  const result = autoResolveBatchPortConflicts([both, fixed, fixedConflict, unchanged], existing);
+  assert.deepEqual(result, { resolvedCount: 1, unresolvedIds: ['fixed-conflict'] });
+  assert.equal(both.customFrontendPort, 5177);
+  assert.equal(both.customBackendPort, undefined);
+  assert.equal(fixedConflict.customFrontendPort, undefined);
+  assert.equal(suggestAvailablePort(3306, new Set([3307]), { min: 3305, max: 3308 }), 3308);
+  assert.equal(suggestAvailablePort(3306, new Set([3307]), { min: 3306, max: 3307 }), null);
+  const full = new Map(Array.from({ length: 65535 - 1024 + 1 }, (_, i) => [i + 1024, []]));
+  assert.deepEqual(autoResolveBatchPortConflicts([{ id: 'exhausted', frontendPort: 5173 }], full), { resolvedCount: 0, unresolvedIds: ['exhausted'] });
+});
+
+test('port diagnostics does not assign the old Compose port after a custom replacement', async (t) => {
+  const oldServer = await listen();
+  const newServer = await listen();
+  t.after(async () => { await close(oldServer); await close(newServer); });
+  const oldPort = oldServer.address().port;
+  const newPort = newServer.address().port;
+  const { put } = fixture(t);
+  const composePath = put('compose.yml', `services:\n  web:\n    ports: ['\${UI_PORT_TEST:-${oldPort}}:80']\n`);
+  const item = { composePath, id: 'project', name: 'My web', customFrontendPort: newPort, status: 'stopped' };
+  const ports = inspectProjectPorts(item);
+  assert.deepEqual(ports.projection.hostPorts, [newPort]);
+  const results = await listAllOccupiedPorts([{ ...item, ...ports.projection }]);
+  assert.notEqual(results.find((p) => p.port === oldPort)?.projectName, item.name);
+  assert.equal(results.find((p) => p.port === newPort)?.projectName, item.name);
+});

@@ -62,7 +62,9 @@ test('detectLocalProject detects Node+pnpm+Vite, Next, Python, Go, and Compose d
     const pyRes = detectLocalProject(pyDir);
     assert.equal(pyRes.tech, 'Python');
     assert.equal(pyRes.devCommand, 'uvicorn main:app --reload');
-    assert.equal(pyRes.frontendPort, 8000);
+    assert.equal(pyRes.frontendPort, null);
+    assert.equal(pyRes.backendPort, 8000);
+    assert.equal(pyRes.defaultUrl, 'http://localhost:8000');
 
     // 4. Go module
     const goDir = path.join(baseDir, 'go-svc');
@@ -71,7 +73,8 @@ test('detectLocalProject detects Node+pnpm+Vite, Next, Python, Go, and Compose d
     const goRes = detectLocalProject(goDir);
     assert.equal(goRes.tech, 'Go');
     assert.equal(goRes.devCommand, 'go run .');
-    assert.equal(goRes.frontendPort, 8080);
+    assert.equal(goRes.frontendPort, null);
+    assert.equal(goRes.portConfidence.backend, 'default');
 
     // 5. Docker Compose + dev override
     const composeDir = path.join(baseDir, 'compose-app');

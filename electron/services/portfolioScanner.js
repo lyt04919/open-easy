@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { detectLocalProject } from './projectDetector.js';
-import { inspectComposeFile } from './orbManager.js';
+import { inspectProjectCompose, inspectProjectPorts } from './projectPorts.js';
+import { findProjectIdentity } from '../../shared/portConflictPlanner.js';
 import { parseGitRemoteOrigin, parseGitHubUrl } from './githubMetadata.js';
 
 const SKIP_DIRS = new Set([
@@ -204,7 +205,7 @@ export function scanWorkspaceDirectory(rootDir, { existingProjects = [], existin
         !githubUrl && !fs.existsSync(path.join(entryPath, '.git'))) continue;
     const inspected =
       detected.hasCompose && detected.composePath
-        ? inspectComposeFile(detected.composePath)
+        ? inspectProjectCompose({ ...detected, composeOverride: detected.composeOverrides?.[0] })
         : null;
 
     let kind = 'service';
@@ -222,33 +223,18 @@ export function scanWorkspaceDirectory(rootDir, { existingProjects = [], existin
         : (inspected?.tech && inspected.tech !== 'Docker' ? inspected.tech : detected.tech) ||
           (kind === 'github' ? 'GitHub' : detected.hasCompose ? 'Docker' : '');
 
-    const frontendPort =
-      kind === 'service'
-        ? (inspected?.frontendPort || inspected?.hostPorts?.[0] || detected.frontendPort || null)
-        : null;
-    const frontendUrl =
-      kind === 'service' && frontendPort
-        ? (inspected?.defaultUrl || detected.defaultUrl || `http://localhost:${frontendPort}`)
-        : '';
-
     const entryNorm = normalizePath(entryPath);
-    const composeNorm = normalizePath(detected.composePath);
     const ghParsed = parseGitHubUrl(githubUrl);
-
-    const matchedLauncher = (existingProjects || []).find((p) => {
-      if (!p) return false;
-      const pDir = normalizePath(p.projectDir);
-      const pCompose = normalizePath(p.composePath);
-      if (composeNorm && pCompose && composeNorm === pCompose) return true;
-      if (entryNorm && pDir && entryNorm === pDir) return true;
-      return false;
-    });
+    const identity = { projectDir: entryNorm, composePath: normalizePath(detected.composePath), appPath: normalizePath(desktopInfo.appPath) };
+    const matchedLauncher = findProjectIdentity(existingProjects.filter(Boolean), identity);
+    const config = matchedLauncher || { ...identity, composeOverride: detected.composeOverrides?.[0], devCommand: detected.devCommand };
+    const ports = kind === 'service' ? inspectProjectPorts(config, detected, matchedLauncher ? undefined : inspected) : null;
 
     const alreadyInPortfolio = (existingPortfolioItems || []).some((item) => {
       if (!item) return false;
       if (matchedLauncher && item.linkedProjectId && item.linkedProjectId === matchedLauncher.id) return true;
       if (desktopInfo.appPath && normalizePath(item.appPath) === normalizePath(desktopInfo.appPath)) return true;
-      if (!isAppBundle && normalizePath(item.projectDir) === entryNorm) return true;
+      if (!isAppBundle && findProjectIdentity([item], identity)) return true;
       if (ghParsed && item.kind === 'github') {
         const itemGh = parseGitHubUrl(item.githubUrl);
         if (itemGh && itemGh.fullName.toLowerCase() === ghParsed.fullName.toLowerCase()) return true;
@@ -284,8 +270,14 @@ export function scanWorkspaceDirectory(rootDir, { existingProjects = [], existin
       launchCommand: launchCmd,
       githubUrl,
       tech: resolvedTech,
-      frontendPort,
-      frontendUrl,
+      ...ports?.projection,
+      frontendPort: ports?.projection.frontendPort ?? null,
+      backendPort: ports?.projection.backendPort ?? null,
+      frontendUrl: ports?.frontendUrl || '',
+      composeOverride: config.composeOverride || '',
+      launchMode: config.launchMode || (config.composePath ? 'docker' : 'local'),
+      customFrontendPort: matchedLauncher?.customFrontendPort,
+      customBackendPort: matchedLauncher?.customBackendPort,
       hasCompose: Boolean(detected.hasCompose),
       inLauncher: Boolean(matchedLauncher),
       linkedProjectId: matchedLauncher?.id || '',

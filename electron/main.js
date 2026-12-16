@@ -6,15 +6,13 @@ import { fileURLToPath } from 'node:url';
 import {
   checkOrbStatus,
   ensureOrbRunning,
-  inspectComposeFile,
   getProjectRuntimeStatus,
   getBatchProjectsRuntimeStatus,
   startProject,
   stopProject,
   restartProject,
-  rebuildProject,
   rebuildProjectStream,
-  buildComposeArgs,
+  buildComposeWatchCommand,
   pullProject,
   resetProjectVolumes,
   getProjectLogs,
@@ -57,8 +55,10 @@ import { scanWorkspaceDirectory, detectDesktopAppProject } from './services/port
 import { extractMacAppIcon } from './services/macAppIcon.js';
 
 import { waitForReady, pingRoute, probeLocalReadiness } from './services/healthChecker.js';
-import { store, ICON_SCHEME, resolveIconFile } from './services/store.js';
-import { isContainerRunning, isAllowedExternalUrl, resolveDirectoryPath, shellQuoteArg } from './services/securityUtils.js';
+import { store, ICON_SCHEME, resolveIconFile, projectPortUrl } from './services/store.js';
+import { composeOptions, inspectProjectCompose, inspectProjectPorts, trustedPortUpdates } from './services/projectPorts.js';
+import { findProjectIdentity } from '../shared/portConflictPlanner.js';
+import { isContainerRunning, isAllowedExternalUrl, resolveDirectoryPath } from './services/securityUtils.js';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -72,12 +72,51 @@ protocol.registerSchemesAsPrivileged([
   }
 ]);
 
+const composeLaunchPorts = new Map();
+
+function composeConfigFor(composePath, id) {
+  const projects = store.getProjects();
+  const identified = id && projects.find((p) => p.id === id);
+  if (identified) return { ...identified };
+  const project = projects.find((p) => composePath && p.composePath === composePath);
+  const item = project || store.getPortfolioItems().find((p) => composePath && p.composePath === composePath && !projects.some((linked) => linked.id === p.linkedProjectId));
+  return { ...item, composePath: composePath || '' };
+}
+
+function portsDiffer(a, b) {
+  return Boolean(a && b && (a.frontendPort !== b.frontendPort || a.backendPort !== b.backendPort));
+}
+
+function rememberComposePorts(project) {
+  const plan = inspectProjectPorts(project).composePlan;
+  composeLaunchPorts.set(plan.composePath, plan.effectivePorts);
+}
+
+function restartComposeOptions(project) {
+  const { composePlan } = inspectProjectPorts(project);
+  return { overrideFile: composePlan.overrideFile, extraEnv: composePlan.env,
+    forceRecreate: portsDiffer(composeLaunchPorts.get(composePlan.composePath), composePlan.effectivePorts) };
+}
+
+function runtimePortFields(dev, runtime, ports) {
+  const wanted = ports.composePlan.effectivePorts;
+  const dockerSnapshot = runtime.status === 'running' ? composeLaunchPorts.get(ports.composePlan.composePath) : null;
+  return {
+    observedPort: dev.observedPort ?? null,
+    observedUrl: dev.observedUrl || '',
+    needsRestartForPorts: dev.running
+      ? (portsDiffer(dev.launchPorts, dev.watch ? wanted : ports.localPlan.launchPorts) ||
+        portsDiffer(dev.configuredPorts, dev.watch ? wanted : ports.localPlan.configuredPorts))
+      : portsDiffer(dockerSnapshot, wanted)
+  };
+}
+
 function getProjectDir(p) {
   if (!p) return '';
   return p.projectDir || (p.composePath ? path.dirname(p.composePath) : '');
 }
 
-async function stopComposeIfRunning(composePath, overrideFile = '') {
+async function stopComposeIfRunning(composePath, overrideFile = '', extraEnv) {
   if (!composePath || !fs.existsSync(composePath)) return { stopped: false };
   const runtimeMap = await getBatchProjectsRuntimeStatus([composePath]);
   const runtime = runtimeMap[composePath];
@@ -85,7 +124,8 @@ async function stopComposeIfRunning(composePath, overrideFile = '') {
     return { stopped: false };
   }
   try {
-    await stopProject(composePath, { overrideFile });
+    await stopProject(composePath, { overrideFile, extraEnv });
+  composeLaunchPorts.delete(composePath);
   } catch (err) {
     if (overrideFile) {
       await stopProject(composePath, { overrideFile: '' });
@@ -319,10 +359,12 @@ async function updateTrayMenu() {
                 if (isRunning && launchMode === 'docker') {
                   await runLaunch(p.id, async () => {
                     await ensureOrbRunning(store.getSettings().autoHealOrbStack);
-                    await restartProject(p.composePath, { overrideFile: p.composeOverride || '' });
+                    await restartProject(p.composePath, restartComposeOptions(p));
+                    rememberComposePorts(p);
                     return { success: true, mode: launchMode };
                   });
                 } else {
+                  if (devState.running) await stopFromTray({ id: p.id });
                   await startFromTray({ id: p.id });
                 }
                 updateTrayMenu();
@@ -731,7 +773,7 @@ function setupIpc() {
   // Add project to workspace
   ipcMain.handle('projects:add', trustedIpcHandler(async (_, project) => {
     try {
-      const added = store.addProject(project);
+      const added = store.addProject(trustedPortUpdates(project, {}, { add: true }));
       updateTrayMenu();
       return { success: true, project: added };
     } catch (err) {
@@ -871,7 +913,7 @@ function setupIpc() {
       };
 
       const inspected = hasComposeFile
-        ? inspectComposeFile(p.composePath)
+        ? inspectProjectCompose(p)
         : {
             tech: localInfo.tech,
             frontendPort: localInfo.frontendPort,
@@ -905,25 +947,9 @@ function setupIpc() {
         ? (launching.has(p.id) ? 'starting' : 'running')
         : ((launchMode === 'docker' || launchMode === 'docker-watch') && runtime.status === 'running' ? 'running' : 'stopped');
 
-      const effectivePort =
-        projectType === 'app'
-          ? null
-          : (devState.detectedPort ||
-              p.frontendPort ||
-              inspected.frontendPort ||
-              inspected.hostPorts[0] ||
-              localInfo.frontendPort ||
-              null);
-
-      const databaseOnly = launchMode === 'docker' && isDatabaseOnly(inspected, p.frontendUrl);
-      const effectiveUrl =
-        projectType === 'app' || databaseOnly
-          ? ''
-          : (devState.detectedUrl ||
-              p.frontendUrl ||
-              inspected.defaultUrl ||
-              localInfo.defaultUrl ||
-              (effectivePort ? `http://localhost:${effectivePort}` : ''));
+      const ports = inspectProjectPorts({ ...p, devCommand, launchMode }, localInfo, hasComposeFile ? inspected : null);
+      const databaseOnly = ['docker', 'docker-watch'].includes(launchMode) && isDatabaseOnly(inspected, p.frontendUrl);
+      const effectiveUrl = projectType === 'app' || databaseOnly ? '' : ports.frontendUrl;
 
       return {
         ...p,
@@ -946,13 +972,12 @@ function setupIpc() {
         tags: p.tags || [],
         scripts: p.scripts || [],
         tech: p.tech || inspected.tech || localInfo.tech,
-        frontendPort: effectivePort,
+        ...ports.projection,
+        ...runtimePortFields(devState, runtime, ports),
         frontendUrl: effectiveUrl,
         orbLocalUrl: inspected.orbLocalUrl || '',
         orbProjectName: inspected.orbProjectName || '',
-        hostPorts: inspected.hostPorts || (effectivePort ? [effectivePort] : []),
         services: inspected.serviceNames || [],
-        parsedServices: inspected.parsedServices || [],
         databases: inspected.databases || [],
         containers: runtime.containers || [],
         status: effectiveStatus,
@@ -998,11 +1023,15 @@ function setupIpc() {
     }
   }
 
-  function configuredEndpoint(project, detected, command) {
-    const saved = project?.frontendUrl;
-    if (project?.frontendUrlSource === 'user' ||
-        (saved && saved !== detected.defaultUrl && saved !== 'http://localhost:3000')) return saved;
-    return detected.fixedPort && command === detected.devCommand ? detected.defaultUrl : '';
+  function localLaunchConfig(project, plan) {
+    const port = plan.launchPorts.frontendPort ?? plan.launchPorts.backendPort;
+    const saved = localEndpoint(project.frontendUrl);
+    const bindingUrl = port ? projectPortUrl(saved?.url || '', port) : '';
+    return { ...project, bindingUrl, bindings: plan.bindings, configuredPorts: plan.configuredPorts, launchPorts: plan.launchPorts };
+  }
+
+  function browserEndpoint(saved, port, fallback = '') {
+    return port ? projectPortUrl(saved, port) : saved || fallback;
   }
 
   function launchError(code, message, extra = {}) {
@@ -1013,31 +1042,35 @@ function setupIpc() {
     return { success: false, error: err.message, code: err.code, conflict: err.conflict };
   }
 
-  async function preflightLocalPort(id, { bindingUrl, healthCheckUrl, processMode } = {}) {
+  async function preflightLocalPort(id, { bindingUrl, healthCheckUrl, processMode, bindings = [], configuredPorts, launchPorts } = {}) {
     if ((healthCheckUrl || processMode === 'background') && !localEndpoint(healthCheckUrl || bindingUrl)) {
       throw launchError('HEALTH_CONFIG_REQUIRED', '请配置本地健康检查地址');
     }
-    const endpoint = localEndpoint(bindingUrl || healthCheckUrl);
-    if (!endpoint) return;
-    checkStart(id);
-    const info = await checkPortConflict(endpoint.port, endpoint.host);
-    checkStart(id);
-    if (!info.occupied) return;
-    const owned = await devProcessManager.ownsListener(id, info.pids);
-    if (owned) {
-      const state = devProcessManager.getStatus(id);
-      if (state.readiness === 'timed_out') {
-        throw launchError('READY_TIMEOUT', '等待服务就绪超时');
-      }
-      return { owned: true, state };
+    const state = devProcessManager.getStatus(id);
+    if (state.running && (state.watch || portsDiffer(state.configuredPorts, configuredPorts) || portsDiffer(state.launchPorts, launchPorts))) {
+      throw launchError('PORT_RESTART_REQUIRED', '端口配置已变更，请重启项目后生效');
     }
-    const openUrl = !endpoint.tcp && await probeLocalReadiness(endpoint.url, 700) ? endpoint.url : '';
-    throw launchError('PORT_IN_USE', `端口 ${endpoint.port} 已被占用`, {
-      conflict: { ...info, port: endpoint.port, openUrl }
-    });
+    if (state.running && state.configuredPorts && state.readiness !== 'timed_out') return { owned: true, state };
+    const seen = new Set();
+    for (const { port, role } of bindings) {
+      if (seen.has(port)) throw launchError('PORT_IN_USE', `启动命令的多个角色配置了相同端口 ${port}`, { conflict: { port, role } });
+      seen.add(port);
+      const endpoint = localEndpoint(projectPortUrl(bindingUrl, port));
+      checkStart(id);
+      const info = await checkPortConflict(port, endpoint?.host);
+      checkStart(id);
+      if (!info.occupied) continue;
+      if (await devProcessManager.ownsListener(id, info.pids)) {
+        if (state.readiness === 'timed_out') throw launchError('READY_TIMEOUT', '等待服务就绪超时');
+        continue;
+      }
+      const openUrl = endpoint && !endpoint.tcp && await probeLocalReadiness(endpoint.url, 700) ? endpoint.url : '';
+      throw launchError('PORT_IN_USE', `端口 ${port} 已被占用`, { conflict: { ...info, port, role, openUrl } });
+    }
+    if (state.running && state.readiness === 'timed_out') throw launchError('READY_TIMEOUT', '等待服务就绪超时');
   }
 
-  async function waitForDevProcessReady({ id, cwd, command, composePath, fallbackUrl, config = {}, watchOverride, onFailure }) {
+  async function waitForDevProcessReady({ id, cwd, command, composePath, fallbackUrl, config = {}, env, launchPorts, configuredPorts, watchOverride, onFailure }) {
     const configured = localEndpoint(config.healthCheckUrl || config.bindingUrl);
     const background = config.processMode === 'background';
     const started = performance.now();
@@ -1045,7 +1078,7 @@ function setupIpc() {
     let detectedPort = null;
     let handedOff = false;
     const { token } = await devProcessManager.start({
-      id, cwd, command,
+      id, cwd, command, env, launchPorts, configuredPorts, watch: watchOverride !== undefined,
       beforeSpawn: () => checkStart(id),
       onLog: (chunk) => pushProjectLogChunk(id, composePath, chunk),
       onUrlDetected: (detected) => {
@@ -1103,7 +1136,7 @@ function setupIpc() {
               const url = new URL(target.url);
               url.hostname = host;
               if (await healthy(url.href) &&
-                  await composePublishesEndpoint(composePath, watchOverride, { ...target, host }).catch(() => false)) {
+                  await composePublishesEndpoint(composePath, watchOverride, { ...target, host }, env).catch(() => false)) {
                 owned = true;
                 break;
               }
@@ -1120,7 +1153,7 @@ function setupIpc() {
               detectedUrl = '';
               detectedPort = null;
             }
-            const url = detectedUrl || fallbackUrl;
+            const url = fallbackUrl && !localEndpoint(fallbackUrl) ? fallbackUrl : detectedUrl || fallbackUrl;
             if (handedOff && current() && store.getSettings().autoLaunchBrowser !== false && isAllowedExternalUrl(url, 'web')) {
               shell.openExternal(url).catch(() => {});
             }
@@ -1172,27 +1205,29 @@ function setupIpc() {
     });
   }
 
-  async function launchProject({ id, composePath, targetUrl, build = false, launchMode: overrideMode } = {}) {
+  async function launchProject({ id, composePath, targetUrl, build = false, launchMode: overrideMode } = {}, standalone = null) {
     let middlewareAttempt;
     try {
       const settings = store.getSettings();
-      const storedProj = store.getProjects().find((item) => item.id === id);
-      const effectiveComposePath = composePath || storedProj?.composePath || '';
+      const storedProj = standalone || store.getProjects().find((item) => item.id === id);
+      const effectiveComposePath = storedProj?.composePath ?? composePath ?? '';
       const projDir = getProjectDir(storedProj) || (effectiveComposePath ? path.dirname(effectiveComposePath) : '');
       const mode = overrideMode || storedProj?.launchMode || (effectiveComposePath ? 'docker' : 'local');
-      const composeOverride = storedProj?.composeOverride || '';
+      const project = { ...storedProj, projectDir: projDir, composePath: effectiveComposePath, launchMode: mode };
       const localDetected = projDir ? detectLocalProject(projDir) : {};
-      const devCommand = (storedProj?.devCommand || localDetected.devCommand || '').trim();
-      const localConfig = { ...storedProj, bindingUrl: configuredEndpoint(storedProj, localDetected, devCommand) };
-
+      const devCommand = (project.devCommand || localDetected.devCommand || '').trim();
+      const inspected = inspectProjectCompose(project);
+      const ports = inspectProjectPorts({ ...project, devCommand }, localDetected, inspected);
+      const { localPlan, composePlan } = ports;
+      const composeOverride = composePlan.overrideFile;
+      const localConfig = localLaunchConfig(project, localPlan);
+      const docker = mode === 'docker' || mode === 'docker-watch';
       let orbRes = { autoStarted: false };
       let ready = false;
       let durationMs = 0;
-      let resolvedOpenUrl = targetUrl || storedProj?.frontendUrl || localDetected.defaultUrl;
-      if (mode === 'docker' && effectiveComposePath && fs.existsSync(effectiveComposePath)) {
-        const config = inspectComposeFile(effectiveComposePath);
-        if (isDatabaseOnly(config, targetUrl || storedProj?.frontendUrl)) resolvedOpenUrl = '';
-      }
+      const savedUrl = project.frontendUrl || targetUrl;
+      let resolvedOpenUrl = browserEndpoint(savedUrl, ports.port, ports.frontendUrl);
+      if (docker && inspected && isDatabaseOnly(inspected, savedUrl)) resolvedOpenUrl = '';
 
       if (storedProj?.projectType === 'app' || mode === 'app' || (storedProj?.appPath && !effectiveComposePath && !devCommand)) {
         const targetApp = (storedProj?.appPath || '').trim();
@@ -1220,20 +1255,20 @@ function setupIpc() {
         }
       }
       if (mode === 'local') {
-        await stopComposeIfRunning(effectiveComposePath, composeOverride).catch(() => {});
+        await stopComposeIfRunning(effectiveComposePath, composeOverride, composePlan.env).catch(() => {});
         checkStart(id);
         sendStartProgress(id, 'local_dev', `正在启动本地开发服务 (${devCommand})...`);
         const devRes = await waitForDevProcessReady({
           id,
           cwd: projDir,
-          command: devCommand,
+          ...localPlan,
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
           config: localConfig
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
-        if (devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
       } else if (mode === 'hybrid') {
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
           throw new Error('混合模式需要有效的 docker-compose.yml 来启动基础中间件');
@@ -1243,7 +1278,7 @@ function setupIpc() {
         checkStart(id);
         sendStartProgress(id, 'compose_up', '正在启动 Docker 数据库/缓存中间件...');
         try {
-          const { project, ownedContainers } = await startMiddlewareServices(effectiveComposePath, [], {
+          const { project, ownedContainers } = await startMiddlewareServices(effectiveComposePath, inspected?.parsedServices.filter((s) => s.role === 'middleware').map((s) => s.name), {
             overrideFile: composeOverride, trackStarted: true
           });
           if (ownedContainers.length) {
@@ -1261,7 +1296,7 @@ function setupIpc() {
         const devRes = await waitForDevProcessReady({
           id,
           cwd: projDir,
-          command: devCommand,
+          ...localPlan,
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
           config: localConfig,
@@ -1269,28 +1304,35 @@ function setupIpc() {
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
-        if (devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
       } else if (mode === 'docker-watch') {
+        const current = devProcessManager.getStatus(id);
+        if (current.running && current.watch) {
+          if (portsDiffer(current.configuredPorts, composePlan.effectivePorts)) throw launchError('PORT_RESTART_REQUIRED', '端口配置已变更，请重启项目后生效');
+          return { success: true, mode, ready: current.readiness === 'ready', detectedUrl: resolvedOpenUrl };
+        }
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
           throw new Error('未找到 docker-compose.yml 配置文件');
         }
         sendStartProgress(id, 'orb_check', '检查 Docker 引擎...');
         orbRes = await ensureOrbRunning(settings.autoHealOrbStack);
         checkStart(id);
-        const args = [...buildComposeArgs(effectiveComposePath, composeOverride), 'up', '--watch'];
-        const cmdStr = `docker ${args.map(shellQuoteArg).join(' ')}`;
+        const cmdStr = buildComposeWatchCommand(effectiveComposePath, composeOverride);
         sendStartProgress(id, 'compose_up', '正在以 Compose Watch 热同步模式启动...');
         const devRes = await waitForDevProcessReady({
           id,
           cwd: projDir,
           command: cmdStr,
+          env: composePlan.env,
+          launchPorts: composePlan.effectivePorts,
+          config: { healthCheckUrl: project.healthCheckUrl, bindingUrl: ports.port ? projectPortUrl('', ports.port) : '' },
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
           watchOverride: composeOverride
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
-        if (devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
       } else {
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
           throw new Error('未找到 docker-compose.yml 配置文件');
@@ -1305,17 +1347,18 @@ function setupIpc() {
           sendStartProgress(id, 'compose_up', '正在构建最新镜像并启动容器...');
           await rebuildProjectStream(effectiveComposePath, {
             overrideFile: composeOverride,
+            extraEnv: composePlan.env,
             onLog: (chunk) => pushProjectLogChunk(id, effectiveComposePath, chunk)
           });
-          if (id) {
-            store.updateProject(id, { lastBuiltAt: Date.now() });
-          }
+          if (id && !standalone) store.updateProject(id, { lastBuiltAt: Date.now() });
         } else {
           sendStartProgress(id, 'compose_up', '正在启动 Compose 微服务容器...');
-          await startProject(effectiveComposePath, { overrideFile: composeOverride });
+          await startProject(effectiveComposePath, { overrideFile: composeOverride, extraEnv: composePlan.env });
         }
-        if (resolvedOpenUrl) sendStartProgress(id, 'health_probe', '正在探测服务端口就绪状态...');
-        const health = resolvedOpenUrl ? await waitForReady(resolvedOpenUrl, 25000) : { ready: true, durationMs: 0 };
+        composeLaunchPorts.set(effectiveComposePath, composePlan.effectivePorts);
+        const healthUrl = project.healthCheckUrl || (ports.port ? projectPortUrl(localEndpoint(resolvedOpenUrl)?.url || '', ports.port) : resolvedOpenUrl);
+        if (healthUrl) sendStartProgress(id, 'health_probe', '正在探测服务端口就绪状态...');
+        const health = healthUrl ? await waitForReady(healthUrl, 25000) : { ready: true, durationMs: 0 };
         ready = health.ready;
         durationMs = health.durationMs;
       }
@@ -1362,7 +1405,8 @@ function setupIpc() {
       if (hybridServices.has(id) || storedProj?.launchMode === 'hybrid') {
         await stopOwnedMiddleware(id);
       } else {
-        await stopComposeIfRunning(effectiveComposePath, storedProj?.composeOverride || '');
+        const { overrideFile, extraEnv } = composeOptions(composeConfigFor(effectiveComposePath, id));
+        await stopComposeIfRunning(effectiveComposePath, overrideFile, extraEnv);
       }
       updateTrayMenu();
       return { success: true };
@@ -1382,10 +1426,10 @@ function setupIpc() {
 
   ipcMain.handle('project:restart', trustedIpcHandler(async (_, { id, composePath } = {}) => {
     try {
-      const storedProj = id ? store.getProjects().find((item) => item.id === id) : null;
-      const effectiveComposePath = composePath || storedProj?.composePath || '';
-      const overrideFile = storedProj?.composeOverride || '';
-      const mode = storedProj?.launchMode || (effectiveComposePath ? 'docker' : 'local');
+      const project = composeConfigFor(composePath, id);
+      const effectiveComposePath = project.composePath;
+      const { overrideFile, extraEnv } = composeOptions(project);
+      const mode = project.launchMode || (effectiveComposePath ? 'docker' : 'local');
       const devWasRunning = Boolean(id && devProcessManager.getStatus(id).running);
       if (devWasRunning) {
         await devProcessManager.stop(id);
@@ -1394,13 +1438,14 @@ function setupIpc() {
         const runtimeMap = await getBatchProjectsRuntimeStatus([effectiveComposePath]);
         if (runtimeMap[effectiveComposePath]?.status === 'running') {
           return runLaunch(id, async () => {
-            await restartProject(effectiveComposePath, { overrideFile });
+            await restartProject(effectiveComposePath, restartComposeOptions(project));
+            rememberComposePorts(project);
             updateTrayMenu();
             return { success: true, mode };
           });
         }
       }
-      await stopComposeIfRunning(effectiveComposePath, overrideFile).catch(() => {});
+      await stopComposeIfRunning(effectiveComposePath, overrideFile, extraEnv).catch(() => {});
       updateTrayMenu();
       return { success: true, stoppedForRestart: true };
     } catch (err) {
@@ -1409,16 +1454,19 @@ function setupIpc() {
   }));
 
   ipcMain.handle('project:rebuild', trustedIpcHandler(async (_, params = {}) => {
-    const composePath = typeof params === 'string' ? params : params?.composePath;
     const id = typeof params === 'object' ? params?.id : undefined;
     const storedProj = id ? store.getProjects().find((item) => item.id === id) : null;
+    const composePath = storedProj?.composePath ?? (typeof params === 'string' ? params : params?.composePath);
     const overrideFile = (typeof params === 'object' && params?.overrideFile) || storedProj?.composeOverride || '';
     try {
       await ensureOrbRunning(store.getSettings().autoHealOrbStack);
+      const project = composeConfigFor(composePath, id);
+      if (overrideFile) project.composeOverride = overrideFile;
       await rebuildProjectStream(composePath, {
-        overrideFile,
+        ...composeOptions(project),
         onLog: (chunk) => pushProjectLogChunk(id || '', composePath, chunk)
       });
+      rememberComposePorts(project);
       if (id) {
         store.updateProject(id, { lastBuiltAt: Date.now() });
       }
@@ -1443,7 +1491,9 @@ function setupIpc() {
 
   ipcMain.handle('project:resetVolumes', trustedIpcHandler(async (_, { composePath }) => {
     try {
-      await resetProjectVolumes(composePath);
+      const project = composeConfigFor(composePath);
+      await resetProjectVolumes(composePath, composeOptions(project));
+      rememberComposePorts(project);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -1479,7 +1529,7 @@ function setupIpc() {
       });
       if (canceled || filePaths.length === 0) return { canceled: true };
       const content = fs.readFileSync(filePaths[0], 'utf8');
-      const res = store.importConfig(content);
+      const res = store.importConfig(content, (item) => trustedPortUpdates(item, {}, { add: true }));
       return { success: true, count: res.count, portfolioCount: res.portfolioCount || 0 };
     } catch (err) {
       return { success: false, error: err.message };
@@ -1694,7 +1744,12 @@ function setupIpc() {
 
 
   ipcMain.handle('project:updateConfig', trustedIpcHandler(async (_, { id, updates }) => {
-    return store.updateProject(id, updates);
+    try {
+      const project = store.getProjects().find((p) => p.id === id);
+      return project ? store.updateProject(id, trustedPortUpdates(updates, project)) : null;
+    } catch (err) {
+      return { success: false, error: err.message };
+    }
   }));
 
   // Pick custom icon image from disk and convert to Base64 Data URL
@@ -1765,9 +1820,8 @@ function setupIpc() {
       const id = folderName.toLowerCase().replace(/[^a-z0-9_-]/g, '_') + '_' + Date.now().toString(36);
 
       if (detected.hasCompose && detected.composePath) {
-        const inspected = inspectComposeFile(detected.composePath);
+        const inspected = inspectProjectCompose({ ...detected, composeOverride: detected.composeOverrides[0] });
         const tech = inspected.tech && inspected.tech !== 'Docker' ? inspected.tech : detected.tech;
-        const frontendPort = inspected.frontendPort || inspected.hostPorts[0] || detected.frontendPort || 8080;
         const newProject = {
           id,
           name: inspected.orbProjectName || folderName,
@@ -1778,15 +1832,14 @@ function setupIpc() {
           composeOverride: detected.composeOverrides[0] || '',
           devCommand: detected.devCommand || '',
           tech: tech || 'Docker',
-          frontendPort,
-          frontendUrl: inspected.defaultUrl || `http://localhost:${frontendPort}`,
+          frontendUrl: inspected.defaultUrl,
           description: detected.devCommand ? `支持 Docker 与本地 Dev (${detected.devCommand})` : `Docker Compose 项目 (${tech || 'Docker'})`,
           tags: [],
           pinned: false
         };
-        store.addProject(newProject);
+        const saved = store.addProject(trustedPortUpdates(newProject, {}, { add: true }));
         updateTrayMenu();
-        return { success: true, project: newProject };
+        return { success: true, project: saved };
       }
 
       if (fs.statSync(chosenPath).isFile() && path.basename(chosenPath) !== 'package.json') {
@@ -1809,9 +1862,9 @@ function setupIpc() {
         pinned: false
       };
 
-      store.addProject(newProject);
+      const saved = store.addProject(trustedPortUpdates(newProject, {}, { add: true }));
       updateTrayMenu();
-      return { success: true, project: newProject };
+      return { success: true, project: saved };
     } catch (err) {
       return { error: err.message };
     }
@@ -1859,7 +1912,11 @@ function setupIpc() {
       const existing = standalone ? store.getPortfolioItems().find(item => 'portfolio:' + item.id === id)
         : store.getProjects().find(item => item.id === id);
       if (!existing) return { success: false, error: '未找到项目' };
-      const update = changes => standalone ? store.updatePortfolioItem(existing.id, changes) : store.updateProject(id, changes);
+      const authority = standalone ? store.getProjects().find((p) => p.id === existing.linkedProjectId) || existing : existing;
+      const update = (changes) => {
+        const trusted = trustedPortUpdates(changes, authority);
+        return standalone ? store.updatePortfolioItem(existing.id, trusted) : store.updateProject(id, trusted);
+      };
       if (existing.appPath) {
         const chosen = await dialog.showOpenDialog(mainWindow, {
           title: '重新选择应用程序', properties: ['openFile'], filters: [{ name: '应用程序', extensions: ['app'] }]
@@ -1880,12 +1937,13 @@ function setupIpc() {
       if (!detected.projectDir || !fs.existsSync(detected.projectDir)) {
         return { success: false, error: '所选目录不存在' };
       }
-      if (existing?.projectType !== 'local' && !detected.hasCompose && existing?.composePath) {
+      if (authority.projectType !== 'local' && !detected.hasCompose && authority.composePath) {
         return { success: false, error: '所选目录下未找到 docker-compose.yml 文件' };
       }
       const updates = {
         projectDir: detected.projectDir,
-        ...(detected.hasCompose ? { composePath: detected.composePath } : {})
+        ...(detected.hasCompose ? { composePath: detected.composePath,
+          composeOverride: detected.composeOverrides.includes(authority.composeOverride) ? authority.composeOverride : detected.composeOverrides[0] || '' } : {})
       };
       const updated = update(updates);
       updateTrayMenu();
@@ -1981,7 +2039,7 @@ function setupIpc() {
   // Microservice Individual Controls
   ipcMain.handle('service:start', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await startService(composePath, serviceName, store.getSettings().autoHealOrbStack);
+      const res = await startService(composePath, serviceName, store.getSettings().autoHealOrbStack, composeOptions(composeConfigFor(composePath)));
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -1991,7 +2049,7 @@ function setupIpc() {
 
   ipcMain.handle('service:stop', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await stopService(composePath, serviceName);
+      const res = await stopService(composePath, serviceName, composeOptions(composeConfigFor(composePath)));
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -2001,7 +2059,7 @@ function setupIpc() {
 
   ipcMain.handle('service:restart', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await restartService(composePath, serviceName, store.getSettings().autoHealOrbStack);
+      const res = await restartService(composePath, serviceName, store.getSettings().autoHealOrbStack, restartComposeOptions(composeConfigFor(composePath)));
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -2205,20 +2263,16 @@ function setupIpc() {
 
   ipcMain.handle('ports:listAll', trustedIpcHandler(async () => {
     try {
-      const stored = store.getProjects();
-      const composePaths = stored.map((p) => p.composePath);
-      const runtimeMap = await getBatchProjectsRuntimeStatus(composePaths);
-      const projectsWithStatus = stored.map((p) => {
-        const inspected = inspectComposeFile(p.composePath);
-        const runtime = runtimeMap[p.composePath] || { status: 'stopped' };
-        return {
-          ...p,
-          status: runtime.status || 'stopped',
-          hostPorts: inspected.hostPorts || (p.frontendPort ? [p.frontendPort] : []),
-          frontendPort: p.frontendPort || inspected.frontendPort,
-          parsedServices: inspected.parsedServices || []
-        };
-      });
+      const projects = store.getProjects();
+      const ids = new Set(projects.map((p) => p.id));
+      const items = [...projects, ...store.getPortfolioItems().filter((item) => (item.kind || 'service') === 'service' &&
+        !ids.has(item.linkedProjectId) && !findProjectIdentity(projects, item)).map((item) => ({ ...item, id: `portfolio:${item.id}` }))];
+      const runtimeMap = await getBatchProjectsRuntimeStatus([...new Set(items.map((p) => p.composePath).filter(Boolean))]);
+      const projectsWithStatus = items.map((p) => ({
+        ...p,
+        effectiveBindings: inspectProjectPorts(p).bindings,
+        status: devProcessManager.getStatus(p.id).running ? 'running' : runtimeMap[p.composePath]?.status || 'stopped'
+      }));
       return await listAllOccupiedPorts(projectsWithStatus);
     } catch (err) {
       console.error('IPC ports:listAll error:', err);
@@ -2306,7 +2360,8 @@ function setupIpc() {
       const kind = item.kind || 'service';
       const linked = item.linkedProjectId ? launcherById.get(item.linkedProjectId) : null;
       const hasLinked = Boolean(linked);
-      const effectiveCompose = linked?.composePath || item.composePath || '';
+      const authority = linked || item;
+      const effectiveCompose = authority.composePath || '';
       const effectiveDir = linked
         ? getProjectDir(linked)
         : (item.projectDir || (effectiveCompose ? path.dirname(effectiveCompose) : ''));
@@ -2357,25 +2412,9 @@ function setupIpc() {
         ? (launching.has(devId) ? 'starting' : 'running')
         : (runtime.status === 'running' ? 'running' : 'stopped');
 
-      const localInfo = !hasLinked && dirExists ? detectLocalProject(effectiveDir) : null;
-      const inspected = composeExists ? inspectComposeFile(effectiveCompose) : null;
-
-      const frontendPort =
-        devState.detectedPort ||
-        linked?.frontendPort ||
-        item.frontendPort ||
-        inspected?.frontendPort ||
-        inspected?.hostPorts?.[0] ||
-        localInfo?.frontendPort ||
-        null;
-
-      const frontendUrl =
-        devState.detectedUrl ||
-        linked?.frontendUrl ||
-        item.frontendUrl ||
-        inspected?.defaultUrl ||
-        localInfo?.defaultUrl ||
-        (frontendPort ? `http://localhost:${frontendPort}` : '');
+      const localInfo = dirExists ? detectLocalProject(effectiveDir) : {};
+      const ports = inspectProjectPorts({ ...authority, projectDir: effectiveDir, composePath: effectiveCompose }, localInfo);
+      const frontendUrl = ports.frontendUrl;
 
       let pathMissing = false;
       if (hasLinked) {
@@ -2393,9 +2432,12 @@ function setupIpc() {
         projectDir: effectiveDir,
         composePath: effectiveCompose,
         hasCompose: composeExists,
-        launchMode: linked?.launchMode || item.launchMode || (composeExists ? 'docker' : 'local'),
-        devCommand: linked?.devCommand !== undefined ? linked.devCommand : (item.devCommand || localInfo?.devCommand || ''),
-        frontendPort,
+        launchMode: authority.launchMode || (composeExists ? 'docker' : 'local'),
+        devCommand: authority.devCommand || localInfo.devCommand || '',
+        customFrontendPort: authority.customFrontendPort,
+        customBackendPort: authority.customBackendPort,
+        ...ports.projection,
+        ...runtimePortFields(devState, runtime, ports),
         frontendUrl,
         status,
         waitingForReady: devState.readiness === 'probing' || waitingForReady(devId, status, frontendUrl),
@@ -2412,7 +2454,7 @@ function setupIpc() {
   ipcMain.handle('portfolio:add', trustedIpcHandler(async (_, item) => {
     try {
       const enriched = await enrichPortfolioAppIcon(item);
-      const saved = store.addPortfolioItem(enriched);
+      const saved = store.addPortfolioItem(trustedPortUpdates(enriched, {}, { add: true }));
       return { success: true, item: saved };
     } catch (err) {
       return { success: false, error: err.message };
@@ -2423,7 +2465,7 @@ function setupIpc() {
     try {
       const list = Array.isArray(items) ? items : [];
       const enrichedList = await Promise.all(list.map((it) => enrichPortfolioAppIcon(it)));
-      const res = store.addPortfolioItemsBatch(enrichedList);
+      const res = store.addPortfolioItemsBatch(enrichedList.map((item) => trustedPortUpdates(item, {}, { add: true })));
       return { success: true, ...res };
     } catch (err) {
       return { success: false, error: err.message };
@@ -2432,7 +2474,9 @@ function setupIpc() {
 
   ipcMain.handle('portfolio:update', trustedIpcHandler(async (_, { id, updates } = {}) => {
     try {
-      const updated = store.updatePortfolioItem(id, updates);
+      const item = store.getPortfolioItems().find((p) => p.id === id);
+      const linked = store.getProjects().find((p) => p.id === item?.linkedProjectId);
+      const updated = item && store.updatePortfolioItem(id, trustedPortUpdates(updates, linked || { ...item, kind: item.kind || 'service' }));
       return { success: Boolean(updated), item: updated };
     } catch (err) {
       return { success: false, error: err.message };
@@ -2497,6 +2541,13 @@ function setupIpc() {
     }
   }));
 
+  function inspectPortfolioDirectory(target) {
+    const local = detectLocalProject(target);
+    const composeOverride = local.composeOverrides?.[0] || '';
+    const ports = inspectProjectPorts({ ...local, composeOverride }, local);
+    return { ...local, ...ports.projection, composeOverride, defaultUrl: ports.frontendUrl };
+  }
+
   ipcMain.handle('portfolio:inspectDirectory', trustedIpcHandler(async (_, dirPath) => {
     try {
       if (!dirPath || typeof dirPath !== 'string' || !fs.existsSync(dirPath)) {
@@ -2507,7 +2558,7 @@ function setupIpc() {
       return {
         dirPath: targetDir,
         name: path.basename(targetDir),
-        detected: detectLocalProject(targetDir),
+        detected: inspectPortfolioDirectory(dirPath),
         desktopInfo: detectDesktopAppProject(targetDir),
         githubUrl: parseGitRemoteOrigin(targetDir)
       };
@@ -2529,7 +2580,7 @@ function setupIpc() {
       return {
         canceled: false,
         dirPath,
-        detected: detectLocalProject(dirPath),
+        detected: inspectPortfolioDirectory(dirPath),
         desktopInfo: detectDesktopAppProject(dirPath),
         githubUrl: parseGitRemoteOrigin(dirPath)
       };
@@ -2623,12 +2674,7 @@ function setupIpc() {
         return { success: false, needsDir: true, error: '绑定的本地项目目录不存在，请重新选择' };
       }
 
-      const matched = projectsList.find(
-        (p) =>
-          (targetCompose && p.composePath && p.composePath === targetCompose) ||
-          (targetAppPath && p.appPath && p.appPath === targetAppPath) ||
-          (targetDir && p.projectDir && p.projectDir === targetDir)
-      );
+      const matched = findProjectIdentity(projectsList, { composePath: targetCompose, appPath: targetAppPath, projectDir: targetDir });
       if (matched) {
         const updatedItem = store.updatePortfolioItem(id, {
           linkedProjectId: matched.id
@@ -2673,7 +2719,8 @@ function setupIpc() {
         ? targetCompose
         : (detected.hasCompose && detected.composePath ? detected.composePath : '');
       const hasCompose = Boolean(effectiveCompose && fs.existsSync(effectiveCompose));
-      const inspected = hasCompose ? inspectComposeFile(effectiveCompose) : null;
+      const composeOverride = item.composeOverride ?? detected.composeOverrides?.[0] ?? '';
+      const inspected = inspectProjectCompose({ composePath: effectiveCompose, composeOverride });
 
       const folderName = path.basename(targetDir || path.dirname(effectiveCompose));
       const baseSlug = (item.name || folderName || 'project')
@@ -2689,17 +2736,7 @@ function setupIpc() {
         ? item.tech
         : detectedTech;
 
-      const frontendPort =
-        item.frontendPort ||
-        inspected?.frontendPort ||
-        inspected?.hostPorts?.[0] ||
-        detected.frontendPort ||
-        null;
-      const frontendUrl =
-        item.frontendUrl ||
-        inspected?.defaultUrl ||
-        detected.defaultUrl ||
-        (frontendPort ? `http://localhost:${frontendPort}` : '');
+      const frontendUrl = item.frontendUrl || inspected?.defaultUrl || detected.defaultUrl || '';
       const devCommand = (item.devCommand || item.launchCommand || detected.devCommand || '').trim();
 
       const newProject = {
@@ -2709,7 +2746,7 @@ function setupIpc() {
         projectType: hasCompose ? 'compose' : 'local',
         launchMode: hasCompose ? 'docker' : 'local',
         composePath: effectiveCompose,
-        composeOverride: detected.composeOverrides?.[0] || '',
+        composeOverride,
         appPath: targetAppPath,
         devCommand,
         processMode: item.processMode,
@@ -2717,7 +2754,10 @@ function setupIpc() {
         healthCheckUrl: item.healthCheckUrl,
         frontendUrlSource: item.frontendUrlSource,
         tech: finalTech,
-        frontendPort,
+        frontendPort: item.frontendPort,
+        backendPort: item.backendPort,
+        customFrontendPort: item.customFrontendPort,
+        customBackendPort: item.customBackendPort,
         frontendUrl,
         description:
           item.description ||
@@ -2730,16 +2770,8 @@ function setupIpc() {
         pinned: false
       };
 
-      const savedProj = store.addProject(newProject);
-      const updatedItem = store.updatePortfolioItem(id, {
-        linkedProjectId: savedProj.id,
-        kind: (item.kind || 'service') === 'github' ? 'service' : (item.kind || 'service'),
-        projectDir: savedProj.projectDir,
-        composePath: savedProj.composePath,
-        devCommand: savedProj.devCommand,
-        frontendPort: savedProj.frontendPort,
-        frontendUrl: savedProj.frontendUrl
-      });
+      const savedProj = store.addProject(trustedPortUpdates(newProject, {}, { add: true }));
+      const updatedItem = store.updatePortfolioItem(id, { linkedProjectId: savedProj.id, kind: 'service' });
       updateTrayMenu();
       return { success: true, project: savedProj, item: updatedItem };
     } catch (err) {
@@ -2785,60 +2817,7 @@ function setupIpc() {
     }
 
     if ((item.kind || 'service') === 'service') {
-      const settings = store.getSettings();
-      const effectiveCompose = item.composePath || '';
-      const projDir = item.projectDir || (effectiveCompose ? path.dirname(effectiveCompose) : '');
-      const localDetected = projDir ? detectLocalProject(projDir) : {};
-      const devCmd = (item.devCommand || localDetected.devCommand || '').trim();
-      let resolvedUrl = item.frontendUrl || localDetected.defaultUrl || '';
-
-      const startStandaloneDev = async () => {
-        const config = { ...item, bindingUrl: configuredEndpoint(item, localDetected, devCmd) };
-        const preflight = await preflightLocalPort(`portfolio:${item.id}`, config);
-        if (preflight?.owned) {
-          const state = preflight.state;
-          return { success: true, ready: state.readiness === 'probing' ? false : state.readiness === 'ready' ? true : null };
-        }
-        sendStartProgress('portfolio:' + item.id, 'local_dev', '正在启动本地开发服务...');
-        const devRes = await waitForDevProcessReady({
-          id: `portfolio:${item.id}`,
-          cwd: projDir,
-          command: devCmd,
-          composePath: effectiveCompose,
-          fallbackUrl: resolvedUrl,
-          config
-        });
-        if (devRes.detectedUrl) resolvedUrl = devRes.detectedUrl;
-        checkStart('portfolio:' + item.id);
-        if (devRes.ready && settings.autoLaunchBrowser !== false && isAllowedExternalUrl(resolvedUrl, 'web')) {
-          await shell.openExternal(resolvedUrl);
-        }
-        return { success: true, ready: devRes.ready, detectedUrl: resolvedUrl };
-      };
-
-      if (devCmd && projDir && fs.existsSync(projDir) && (!effectiveCompose || item.launchMode === 'local')) {
-        return await startStandaloneDev();
-      }
-
-      if (effectiveCompose && fs.existsSync(effectiveCompose)) {
-        await ensureOrbRunning(settings.autoHealOrbStack);
-        checkStart('portfolio:' + item.id);
-        sendStartProgress('portfolio:' + item.id, 'compose_up', '正在启动 Compose 容器...');
-        await startProject(effectiveCompose);
-        const health = resolvedUrl ? await waitForReady(resolvedUrl, 25000) : { ready: true };
-        checkStart('portfolio:' + item.id);
-        if (health.ready && settings.autoLaunchBrowser !== false && isAllowedExternalUrl(resolvedUrl, 'web')) {
-          await shell.openExternal(resolvedUrl);
-        }
-        recordReadiness(`portfolio:${item.id}`, health.ready, resolvedUrl);
-        return { success: true, mode: 'docker', ready: health.ready, detectedUrl: resolvedUrl };
-      }
-
-      if (devCmd && projDir && fs.existsSync(projDir)) {
-        return await startStandaloneDev();
-      }
-
-      return launchFailure(launchError('COMMAND_REQUIRED', '请先配置本地启动命令或 Compose 文件'));
+      return launchProject({ id: `portfolio:${item.id}` }, item);
     }
 
     return { success: false, error: '当前项目类型不支持本地启动' };
@@ -2856,8 +2835,11 @@ function setupIpc() {
       }
       if (launching.has('portfolio:' + id)) canceledStarts.add('portfolio:' + id);
       await devProcessManager.stop(`portfolio:${item.id}`).catch(() => {});
-      if (item.composePath) {
-        await stopComposeIfRunning(item.composePath, '');
+      if (item.launchMode === 'hybrid') {
+        await stopOwnedMiddleware(`portfolio:${item.id}`);
+      } else if (item.composePath) {
+        const { overrideFile, extraEnv } = composeOptions(item);
+        await stopComposeIfRunning(item.composePath, overrideFile, extraEnv);
       }
       return { success: true };
     } catch (err) {

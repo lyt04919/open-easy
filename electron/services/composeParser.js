@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
 import { detectDatabaseService } from './databaseHelper.js';
+import { isPortEnvKey } from '../../shared/portConflictPlanner.js';
 
 const composeCache = new Map();
 const BASE_ENV_FILES = ['.env', '.env.local', '.env.development'];
@@ -15,10 +16,9 @@ function parseEnvRaw(raw, targetMap) {
     if (eqIdx > 0) {
       const key = stripped.slice(0, eqIdx).trim();
       let val = stripped.slice(eqIdx + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-        val = val.slice(1, -1);
-      }
-      targetMap[key] = val;
+      const quoted = val.match(/^(["'])(.*?)\1(?:\s+#.*)?$/);
+      val = quoted ? quoted[2] : val.replace(/\s+#.*$/, '').trimEnd();
+      if (/^[A-Za-z_]\w*$/.test(key)) targetMap[key] = val;
     }
   }
 }
@@ -39,7 +39,7 @@ function getEnvSignature(dir, extraFiles = []) {
 }
 
 function loadProjectEnvMap(dir, extraFiles = []) {
-  const envMap = {};
+  const envMap = Object.create(null);
   let combinedRaw = '';
   const mtimes = [];
   const candidates = Array.from(new Set([...BASE_ENV_FILES, ...extraFiles]));
@@ -60,57 +60,42 @@ function loadProjectEnvMap(dir, extraFiles = []) {
   return { envMap, combinedRaw, signature: mtimes.join('|') };
 }
 
+const variablePattern = /\$\{([A-Za-z_]\w*)(?:(:?[-+?])(.*?))?\}/g;
+const portValue = (value) => /^\d+$/.test(value) && +value > 0 && +value <= 65535 ? +value : null;
+
 function interpolateValue(val, envMap) {
-  if (typeof val !== 'string') return String(val ?? '');
-  return val.replace(/\$\{([A-Za-z0-9_]+)(?::?[-?]?(.*?))?\}/g, (_, key, def) => {
-    if (envMap[key] !== undefined && envMap[key] !== '') {
-      return envMap[key];
-    }
-    return def !== undefined ? def : '';
+  return String(val ?? '').replace(variablePattern, (match, key, op, fallback) => {
+    const value = envMap[key];
+    const set = value !== undefined && (!op?.startsWith(':') || value !== '');
+    if (op?.endsWith('+')) return set ? fallback : '';
+    if (set) return value;
+    return op?.endsWith('-') ? fallback : match;
   });
 }
 
-function normalizePortEntry(entry, envMap) {
-  if (entry === null || entry === undefined) return null;
+function splitPortFields(raw) {
+  return raw.split(/:(?![^{}]*\})(?![^\[\]]*\])/);
+}
 
-  if (typeof entry === 'object' && !Array.isArray(entry)) {
-    const rawPub = entry.published !== undefined ? interpolateValue(String(entry.published), envMap) : '';
-    const rawTarget = entry.target !== undefined ? interpolateValue(String(entry.target), envMap) : '';
-    const hostPort = parseInt(rawPub, 10);
-    const containerPort = parseInt(rawTarget, 10);
-    if (!isNaN(hostPort) && hostPort > 0) {
-      return {
-        host: hostPort,
-        container: isNaN(containerPort) ? hostPort : containerPort
-      };
-    }
-    return null;
-  }
-
-  const interpolated = interpolateValue(String(entry), envMap);
-  const cleanPort = interpolated.replace(/^[-\s"']+|["'\s]+$/g, '').split('/')[0];
-  const parts = cleanPort.split(':');
-  let hostPort = null;
-  let containerPort = null;
-
-  if (parts.length === 3) {
-    hostPort = parseInt(parts[1], 10);
-    containerPort = parseInt(parts[2], 10);
-  } else if (parts.length === 2) {
-    hostPort = parseInt(parts[0], 10);
-    containerPort = parseInt(parts[1], 10);
-  } else if (parts.length === 1 && /^\d+$/.test(parts[0])) {
-    hostPort = parseInt(parts[0], 10);
-    containerPort = hostPort;
-  }
-
-  if (hostPort !== null && !isNaN(hostPort) && hostPort > 0) {
-    return {
-      host: hostPort,
-      container: isNaN(containerPort) ? hostPort : containerPort
-    };
-  }
-  return null;
+export function normalizePortEntry(entry, envMap = {}) {
+  if (entry == null) return null;
+  const long = typeof entry === 'object' && !Array.isArray(entry);
+  const raw = long ? JSON.stringify(entry) : String(entry).trim();
+  const fields = long ? [] : splitPortFields(raw);
+  const published = String(long ? entry.published ?? '' : fields.at(-2) ?? '');
+  const targetProtocol = long ? String(entry.target ?? '') : fields.at(-1);
+  const [target, protocol = 'tcp'] = targetProtocol.split('/');
+  const hostIp = interpolateValue(long ? entry.host_ip : fields.slice(0, -2).join(':'), envMap);
+  const envVar = published.match(/^\$\{([A-Za-z_]\w*)(?::-.*?)?\}$/)?.[1] || '';
+  const hostValue = interpolateValue(published, envMap);
+  const targetValue = interpolateValue(target, envMap);
+  const container = portValue(targetValue);
+  if (container === null && !targetValue.includes('${')) return null;
+  return {
+    host: portValue(hostValue), container, protocol: (long ? entry.protocol : protocol) === 'udp' ? 'udp' : 'tcp',
+    hostIp, raw, envVar, isDynamic: !published,
+    unresolved: [hostValue, targetValue].some((value) => value.includes('${'))
+  };
 }
 
 function normalizeEnvironmentEntries(envField, envMap) {
@@ -188,47 +173,77 @@ function inferTechStack(content, composeFilePath) {
   return 'Docker';
 }
 
-function pickFrontendPort(parsedServices, hostPorts) {
-  const frontendKeywords = ['front', 'web', 'ui', 'client', 'app', 'portal', 'dashboard'];
-  const backendKeywords = [
-    'backend',
-    'server',
-    'api',
-    'adminer',
-    'db',
-    'database',
-    'mysql',
-    'postgres',
-    'redis',
-    'gateway',
-    'auth'
-  ];
+const middlewarePattern = /mysql|postgres|mariadb|redis|mongo|memcached|rabbitmq|kafka|elasticsearch|adminer|phpmyadmin|minio|mailhog|pgadmin/i;
+const frontPattern = /front|web|(?:^|[-_])ui(?:$|[-_])|client|portal|dashboard|nuxt|next|vite|vue|react|nginx/i;
+const backPattern = /backend|server|api|service|gateway|springboot|java|python|fastapi|django|flask|(?:^|[-_])go(?:$|[-_])|rust|nest|express|koa|rpc|graphql/i;
 
-  for (const s of parsedServices) {
-    const sName = s.name.toLowerCase();
-    const isFrontend = frontendKeywords.some((kw) => sName.includes(kw));
-    const isBackend = backendKeywords.some((kw) => sName.includes(kw));
-    if (isFrontend && !isBackend && s.ports.length > 0) {
-      return s.ports[0].host;
-    }
+function classifyServices(services, databases) {
+  for (const service of services) {
+    const { name, image } = service;
+    if (databases.some((db) => db.service === name) || middlewarePattern.test(`${name} ${image}`)) service.role = 'middleware';
+    else if (frontPattern.test(name) && !backPattern.test(name)) service.role = 'frontend';
+    else if (backPattern.test(name) && !frontPattern.test(name)) service.role = 'backend';
+    else service.role = 'compose';
   }
+}
 
-  for (const s of parsedServices) {
-    const sName = s.name.toLowerCase();
-    const isBackend = backendKeywords.some((kw) => sName.includes(kw));
-    if (!isBackend && s.ports.length > 0) {
-      return s.ports[0].host;
+export function resolveComposeOverride(composePath, overrideFile) {
+  if (!composePath || !overrideFile || typeof overrideFile !== 'string') return '';
+  try {
+    const composeDir = path.resolve(path.dirname(composePath));
+    const dir = fs.realpathSync(composeDir);
+    const candidate = path.resolve(composeDir, overrideFile);
+    if (fs.realpathSync(path.dirname(candidate)) !== dir || !fs.statSync(candidate).isFile()) return '';
+    const real = fs.realpathSync(candidate);
+    return path.dirname(real) === dir && real !== fs.realpathSync(composePath) ? real : '';
+  } catch { return ''; }
+}
+
+function mergeDocuments(base, override, env) {
+  const services = { ...base?.services };
+  for (const [name, next] of Object.entries(override?.services || {})) {
+    if (!next) continue;
+    const prev = services[name] || {};
+    const ports = new Map();
+    for (const entry of [...(prev.ports || []), ...(next.ports || [])]) {
+      const p = normalizePortEntry(entry, env);
+      if (p) ports.set(JSON.stringify([p.hostIp, p.host ?? (p.unresolved ? p.raw : null), p.container, p.protocol]), entry);
     }
+    const toEnv = (value) => Array.isArray(value) ? Object.fromEntries(value.map((entry) => {
+      const i = String(entry).indexOf('=');
+      return i < 0 ? [entry, null] : [entry.slice(0, i), entry.slice(i + 1)];
+    })) : value;
+    services[name] = { ...prev, ...next, ports: [...ports.values()],
+      env_file: [...collectServiceEnvFiles(prev), ...collectServiceEnvFiles(next)],
+      environment: { ...toEnv(prev.environment), ...toEnv(next.environment) } };
   }
+  return { ...base, ...override, services };
+}
 
-  const preferredWebPorts = [80, 5173, 3000, 8081, 2025, 90, 8080, 8000];
-  for (const pref of preferredWebPorts) {
-    if (hostPorts.includes(pref)) {
-      return pref;
-    }
+function roleInfo(parsedServices, rawServices) {
+  const info = { composePortSupport: {}, composePortEnvVars: {} };
+  for (const role of ['frontend', 'backend']) {
+    const candidates = parsedServices.filter((service) => service.role === role);
+    const service = candidates.find((s) => s.ports.some((p) => p.host !== null || p.envVar)) || candidates[0];
+    const mapping = service?.ports.find((p) => !p.isDynamic && (p.host !== null || p.envVar));
+    const key = mapping?.envVar;
+    const reused = key && parsedServices.some((other) => (rawServices?.[other.name]?.ports || []).some((entry) => {
+      const long = typeof entry === 'object' && entry !== null;
+      const fields = long ? [] : splitPortFields(String(entry));
+      const target = String(long ? entry.target : fields.at(-1));
+      const published = String(long ? entry.published : fields.at(-2));
+      const uses = (value) => [...value.matchAll(variablePattern)].some((match) => match[1] === key);
+      const hostIp = long ? entry.host_ip : fields.slice(0, -2).join(':');
+      return uses(target) || uses(String(hostIp ?? '')) || (other !== service && uses(published));
+    }));
+    const occurrences = key && service.ports.filter((port) => port.envVar === key).length;
+    const safe = isPortEnvKey(key) && !reused && occurrences === 1 && mapping.container !== null;
+    info[`${role}Port`] = mapping?.host ?? service?.ports.find((p) => p.host !== null)?.host ?? null;
+    info[`${role}ServiceName`] = service?.name || '';
+    info.composePortSupport[role] = safe ? 'env' : service?.ports.length ? 'fixed' : 'none';
+    if (safe) info.composePortEnvVars[role] = key;
   }
-
-  return hostPorts[0] || 8080;
+  return info;
 }
 
 /**
@@ -244,7 +259,8 @@ export function invalidateComposeCache(composeFilePathOrDir) {
     ? path.dirname(composeFilePathOrDir)
     : composeFilePathOrDir;
   for (const key of composeCache.keys()) {
-    if (key === composeFilePathOrDir || path.dirname(key) === targetDir) {
+    const [base, override] = JSON.parse(key);
+    if (base === composeFilePathOrDir || override === composeFilePathOrDir || path.dirname(base) === targetDir) {
       composeCache.delete(key);
     }
   }
@@ -254,7 +270,7 @@ export function invalidateComposeCache(composeFilePathOrDir) {
  * Parses docker-compose.yml via YAML 1.2 parser to extract services, ports, env vars,
  * pre-parsed databases, OrbStack domains, and inferred tech stack.
  */
-export function inspectComposeFile(composeFilePath) {
+export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) {
   if (!composeFilePath || !fs.existsSync(composeFilePath)) {
     return {
       services: [],
@@ -271,33 +287,33 @@ export function inspectComposeFile(composeFilePath) {
   }
 
   try {
-    const stats = fs.statSync(composeFilePath);
     const dir = path.dirname(composeFilePath);
-    const cached = composeCache.get(composeFilePath);
-    if (cached && cached.composeMtime === stats.mtimeMs) {
-      const currentEnvSignature = getEnvSignature(dir, cached.extraEnvFiles);
-      if (currentEnvSignature === cached.envSignature) {
-        return cached.data;
-      }
-    }
+    overrideFile = resolveComposeOverride(composeFilePath, overrideFile);
+    const key = JSON.stringify([composeFilePath, overrideFile]);
+    const mtime = [composeFilePath, overrideFile].filter(Boolean).map((file) => {
+      const stat = fs.statSync(file);
+      return `${stat.mtimeMs}:${stat.size}`;
+    }).join('|');
+    const cached = composeCache.get(key);
+    const runtimeSignature = (keys) => JSON.stringify(keys.map((name) => process.env[name]));
+    if (cached?.mtime === mtime && getEnvSignature(dir, cached.extraEnvFiles) === cached.envSignature &&
+        runtimeSignature(cached.runtimeKeys) === cached.runtimeSignature) return cached.data;
 
     const content = fs.readFileSync(composeFilePath, 'utf8');
-
-    let doc = null;
-    try {
-      doc = YAML.parse(content, { merge: true });
-    } catch {
-      doc = null;
-    }
-
-    const extraEnvFiles = [];
-    if (doc && doc.services && typeof doc.services === 'object') {
-      for (const svcDef of Object.values(doc.services)) {
-        extraEnvFiles.push(...collectServiceEnvFiles(svcDef));
-      }
-    }
-
+    const overrideContent = overrideFile ? fs.readFileSync(overrideFile, 'utf8') : '';
+    const parse = (raw) => {
+      try { return YAML.parse(raw, { merge: true }); } catch { return null; }
+    };
+    let doc = parse(content);
+    const overrideDoc = parse(overrideContent);
+    const extraEnvFiles = [doc, overrideDoc].flatMap((item) => Object.values(item?.services || {}).flatMap(collectServiceEnvFiles));
     const { envMap, combinedRaw: rootEnvRaw, signature: envSignature } = loadProjectEnvMap(dir, extraEnvFiles);
+    const runtimeKeys = [...new Set([...(content + '\n' + overrideContent).matchAll(variablePattern)].map((match) => match[1]))];
+    const portEnv = Object.create(null);
+    const dotenv = path.join(dir, '.env');
+    if (fs.existsSync(dotenv)) parseEnvRaw(fs.readFileSync(dotenv, 'utf8'), portEnv);
+    for (const name of runtimeKeys) if (process.env[name] !== undefined) portEnv[name] = process.env[name];
+    if (overrideDoc) doc = mergeDocuments(doc, overrideDoc, portEnv);
 
     const parsedServices = [];
     if (doc && doc.services && typeof doc.services === 'object') {
@@ -306,7 +322,7 @@ export function inspectComposeFile(composeFilePath) {
         const ports = [];
         if (Array.isArray(svcDef.ports)) {
           for (const pEntry of svcDef.ports) {
-            const normalized = normalizePortEntry(pEntry, envMap);
+            const normalized = normalizePortEntry(pEntry, portEnv);
             if (normalized) {
               ports.push(normalized);
             }
@@ -333,7 +349,7 @@ export function inspectComposeFile(composeFilePath) {
           envFileRaw: svcEnvFileRaw
         });
       }
-    } else {
+    } else if (!doc) {
       // Minimal fallback if YAML failed to parse cleanly
       const serviceBlockRegex = /^[ \t]{2,4}([a-zA-Z0-9_.-]+):/gm;
       let m;
@@ -345,27 +361,7 @@ export function inspectComposeFile(composeFilePath) {
     }
 
     const serviceNames = parsedServices.map((s) => s.name);
-    const hostPorts = [];
-    for (const s of parsedServices) {
-      for (const p of s.ports) {
-        if (!hostPorts.includes(p.host)) {
-          hostPorts.push(p.host);
-        }
-      }
-    }
-
-    if (hostPorts.length === 0) {
-      const portRegex = /-\s*["']?(?:[0-9.]+:)?(\$\{[^}]+\}|\d+)(?::\d+)?["']?/g;
-      let pm;
-      while ((pm = portRegex.exec(content)) !== null) {
-        const interpolated = interpolateValue(pm[1], envMap);
-        const numMatch = interpolated.match(/(\d+)/);
-        if (numMatch) {
-          const hp = parseInt(numMatch[1], 10);
-          if (!hostPorts.includes(hp)) hostPorts.push(hp);
-        }
-      }
-    }
+    const hostPorts = [...new Set(parsedServices.flatMap((s) => s.ports.map((p) => p.host)).filter((port) => port !== null))];
 
     let composeProjectName = '';
     if (doc && typeof doc.name === 'string' && doc.name.trim()) {
@@ -402,36 +398,22 @@ export function inspectComposeFile(composeFilePath) {
       }
     }
 
-    const tech = inferTechStack(content, composeFilePath);
-    const frontendPort = pickFrontendPort(parsedServices, hostPorts);
-
+    const tech = inferTechStack(content + '\n' + overrideContent, composeFilePath);
+    classifyServices(parsedServices, databases);
+    const roles = roleInfo(parsedServices, doc?.services);
     for (const s of parsedServices) {
       delete s.envFileRaw;
       s.orbLocalUrl = `https://${s.name.toLowerCase()}.${composeProjectName}.orb.local`;
     }
-
-    let primaryServiceName = (parsedServices[0]?.name || 'app').toLowerCase();
-    for (const s of parsedServices) {
-      if (s.ports.some((p) => p.host === frontendPort)) {
-        primaryServiceName = s.name.toLowerCase();
-        break;
-      }
-    }
-    const orbLocalUrl = `https://${primaryServiceName}.${composeProjectName}.orb.local`;
-
+    const primary = (roles.frontendServiceName || roles.backendServiceName || parsedServices.find((s) => s.role !== 'middleware')?.name || parsedServices[0]?.name || 'app').toLowerCase();
+    const primaryPort = roles.frontendPort ?? roles.backendPort ?? parsedServices.find((s) => s.name.toLowerCase() === primary && s.role !== 'middleware')?.ports.find((p) => p.host !== null)?.host;
     const result = {
-      services: serviceNames,
-      serviceNames,
-      parsedServices,
-      hostPorts,
-      tech,
-      frontendPort,
-      defaultUrl: `http://localhost:${frontendPort}`,
-      orbProjectName: composeProjectName,
-      orbLocalUrl,
-      databases
+      services: serviceNames, serviceNames, parsedServices, hostPorts, tech, ...roles, overrideFile,
+      defaultUrl: primaryPort ? `http://localhost:${primaryPort}` : '',
+      orbProjectName: composeProjectName, orbLocalUrl: `https://${primary}.${composeProjectName}.orb.local`, databases
     };
-    composeCache.set(composeFilePath, { composeMtime: stats.mtimeMs, extraEnvFiles, envSignature, data: result });
+    if (composeCache.size >= 128) composeCache.delete(composeCache.keys().next().value);
+    composeCache.set(key, { mtime, extraEnvFiles, envSignature, runtimeKeys, runtimeSignature: runtimeSignature(runtimeKeys), data: result });
     return result;
   } catch (err) {
     return {
@@ -440,8 +422,9 @@ export function inspectComposeFile(composeFilePath) {
       parsedServices: [],
       hostPorts: [],
       tech: 'Docker',
-      frontendPort: 3000,
-      defaultUrl: 'http://localhost:3000',
+      frontendPort: null,
+      backendPort: null,
+      defaultUrl: '',
       orbProjectName: '',
       orbLocalUrl: '',
       databases: [],

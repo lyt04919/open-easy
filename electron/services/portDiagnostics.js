@@ -1,3 +1,4 @@
+import { getEffectiveBindings } from '../../shared/portConflictPlanner.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
@@ -349,24 +350,7 @@ export async function listAllOccupiedPorts(projects = []) {
     const projectPortMap = new Map();
     if (Array.isArray(projects)) {
       for (const p of projects) {
-        const ports = [];
-        if (Array.isArray(p.hostPorts) && p.hostPorts.length > 0) {
-          ports.push(...p.hostPorts);
-        }
-        if (p.frontendPort && !ports.includes(p.frontendPort)) {
-          ports.push(p.frontendPort);
-        }
-        if (Array.isArray(p.parsedServices)) {
-          for (const s of p.parsedServices) {
-            if (Array.isArray(s.ports)) {
-              for (const portObj of s.ports) {
-                if (portObj.host && !ports.includes(portObj.host)) {
-                  ports.push(portObj.host);
-                }
-              }
-            }
-          }
-        }
+        const ports = new Set((p.effectiveBindings || getEffectiveBindings(p)).map(({ port }) => port));
         const isRunning = p.status === 'running';
         for (const portNum of ports) {
           if (!projectPortMap.has(portNum)) {

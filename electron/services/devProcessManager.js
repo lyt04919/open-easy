@@ -116,7 +116,7 @@ export class DevProcessManager {
   /**
    * Starts a local development command under an isolated detached process group.
    */
-  async start({ id, cwd, command, env = {}, onLog, onUrlDetected, onExit, beforeSpawn }) {
+  async start({ id, cwd, command, env = {}, launchPorts = null, configuredPorts = launchPorts, watch = false, onLog, onUrlDetected, onExit, beforeSpawn }) {
     if (!id) throw new Error('缺少项目标识 id');
     if (!command || !String(command).trim()) throw new Error('未配置本地启动命令');
     if (!cwd || !fs.existsSync(cwd)) throw new Error(`项目目录不存在: ${cwd}`);
@@ -147,6 +147,9 @@ export class DevProcessManager {
       token: ++this.nextLaunchToken,
       detectedUrl: '',
       detectedPort: null,
+      watch,
+      launchPorts: launchPorts && { ...launchPorts },
+      configuredPorts: configuredPorts && { ...configuredPorts },
       exitCode: null,
       stopping: false,
       logs: []
@@ -244,6 +247,9 @@ export class DevProcessManager {
       process.kill(-entry.pgid, 0);
       return true;
     } catch (err) {
+      // A zero-signal probe can return EPERM for an existing (or exiting) group.
+      // Treat it as live, but still require confirmGroup before sending a signal.
+      if (err.code === 'EPERM') return true;
       if (err.code !== 'ESRCH') throw err;
       entry.pgid = null;
       return false;
@@ -373,6 +379,11 @@ export class DevProcessManager {
       pid: entry.pid,
       detectedUrl: entry.detectedUrl,
       detectedPort: entry.detectedPort,
+      observedPort: entry.detectedPort,
+      observedUrl: entry.detectedUrl,
+      watch: entry.watch,
+      launchPorts: entry.launchPorts && { ...entry.launchPorts },
+      configuredPorts: entry.configuredPorts && { ...entry.configuredPorts },
       startedAt: entry.startedAt,
       exitCode: entry.exitCode
     };
