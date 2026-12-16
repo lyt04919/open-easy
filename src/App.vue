@@ -1,458 +1,1214 @@
 <template>
   <div
-    class="h-screen w-screen flex flex-col overflow-hidden font-sans select-none relative transition-colors duration-300"
-    :class="isDark ? 'bg-[#121214] text-zinc-100 dark' : 'bg-[#f6f4ee] text-zinc-800'"
-    @dragenter.prevent="handleDragEnter"
-    @dragover.prevent="handleDragOver"
-    @dragleave.prevent="handleDragLeave"
-    @drop.prevent="handleDrop"
+    class="h-screen w-screen flex flex-col overflow-hidden font-sans select-none relative transition-colors duration-200"
+    :class="isDark ? 'bg-[#191e20] text-zinc-100 dark' : 'bg-[#f9faf9] text-zinc-900'"
+    @dragenter="handleDragEnter"
+    @dragover="handleDragOver"
+    @dragleave="handleDragLeave"
+    @drop="handleDrop"
   >
-    <!-- Drag and Drop Frosted Overlay -->
-    <transition
-      enter-active-class="transition duration-200 ease-out"
-      enter-from-class="opacity-0 scale-98"
-      enter-to-class="opacity-100 scale-100"
-      leave-active-class="transition duration-150 ease-in"
-      leave-from-class="opacity-100 scale-100"
-      leave-to-class="opacity-0 scale-98"
-    >
+    <!-- External File/Folder Drag & Drop Overlay -->
+    <Transition name="oil-modal">
       <div
         v-if="isDragging"
-        class="absolute inset-0 z-50 pointer-events-none flex flex-col items-center justify-center bg-black/45 backdrop-blur-md border-4 border-dashed border-emerald-500/80 m-4 rounded-3xl"
+        class="oil-modal-card absolute inset-0 z-50 pointer-events-none flex items-center justify-center bg-black/40 backdrop-blur-sm border-2 border-dashed border-emerald-500/80 m-3 rounded-3xl"
       >
-        <div class="px-8 py-6 rounded-3xl bg-zinc-900/90 border border-emerald-500/40 shadow-2xl flex flex-col items-center space-y-3 text-center">
-          <span class="text-5xl animate-bounce">📂</span>
+        <div class="px-7 py-5 rounded-2xl bg-zinc-900/95 border border-emerald-500/40 shadow-2xl flex flex-col items-center space-y-2 text-center">
+          <FolderOpen :size="36" class="text-emerald-400" />
           <div>
-            <h3 class="text-base font-bold text-white tracking-wide">松开鼠标即可导入 Compose 项目</h3>
-            <p class="text-xs text-zinc-400 mt-1">支持拖入项目根目录或 docker-compose.yml 配置文件</p>
+            <h3 class="text-sm font-bold text-white">
+              {{ activeSection === 'portfolio' ? '松开鼠标即可收录到「全部项目」' : '松开鼠标即可导入项目' }}
+            </h3>
+            <p class="text-xs text-zinc-300 mt-1">
+              {{ activeSection === 'portfolio' ? '支持本地代码目录、macOS .app 软件或 docker-compose.yml' : '支持本地 Node / Python / Go 项目目录或 docker-compose.yml' }}
+            </p>
           </div>
         </div>
       </div>
-    </transition>
+    </Transition>
 
-    <!-- Ambient Atmospheric Lighting (Adapts to Light / Dark) -->
-    <template v-if="!isDark">
-      <div class="absolute -top-32 -left-32 w-96 h-96 bg-amber-200/25 rounded-full blur-3xl pointer-events-none"></div>
-      <div class="absolute top-1/4 -right-32 w-96 h-96 bg-emerald-100/30 rounded-full blur-3xl pointer-events-none"></div>
-      <div class="absolute -bottom-24 left-1/3 w-80 h-80 bg-stone-200/40 rounded-full blur-3xl pointer-events-none"></div>
-    </template>
-    <template v-else>
-      <div class="absolute -top-32 -left-32 w-96 h-96 bg-emerald-500/10 rounded-full blur-3xl pointer-events-none"></div>
-      <div class="absolute top-1/4 -right-32 w-96 h-96 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none"></div>
-      <div class="absolute -bottom-24 left-1/3 w-80 h-80 bg-zinc-700/20 rounded-full blur-3xl pointer-events-none"></div>
-    </template>
+    <div class="flex flex-1 min-h-0">
+      <aside class="w-44 shrink-0 flex flex-col bg-[#eaf0eb] dark:bg-[#181e1d] border-r border-black/5 dark:border-white/10">
+        <div class="window-drag flex shrink-0 items-center gap-2 px-3.5 pt-11 pb-3 text-base font-bold tracking-tight">
+          <img src="../build/icon.png" alt="" width="32" height="32" class="shrink-0" />
+          <span>Open-Easy</span>
+        </div>
+        <div class="flex-1 overflow-y-auto px-2.5 pb-2">
+          <nav aria-label="工作区" class="grid gap-0.5">
+            <button
+              v-for="tab in baseFilterTabs"
+              :key="tab.id"
+              @click="openLauncherFilter(tab.id)"
+              :aria-current="isLauncherFilter(tab.id) ? 'page' : undefined"
+              class="workspace-nav-button"
+            >
+              <component :is="tab.icon" :size="15" />
+              <span>{{ tab.label }}</span>
+              <span class="ml-auto text-[11px] tabular-nums opacity-75">{{ tab.count }}</span>
+            </button>
+            <button @click="openPortfolioView" :aria-current="activeSection === 'portfolio' ? 'page' : undefined" class="workspace-nav-button">
+              <Folder :size="15" /> 全部项目
+            </button>
+            <button @click="openPortsView()" :aria-current="activeSection !== 'portfolio' && currentView === 'ports' ? 'page' : undefined" class="workspace-nav-button">
+              <Network :size="15" /> 端口管理
+            </button>
+          </nav>
+          <section v-if="!searchQuery.trim() && recent.length" class="mt-4 border-t border-zinc-200 dark:border-zinc-800 pt-3">
+            <div class="flex justify-between items-center mb-2">
+              <h2 class="text-xs font-semibold">最近使用</h2>
+              <button class="text-[11px] text-zinc-500 hover:text-emerald-600 cursor-pointer" @click="clearUsage">清除记录</button>
+            </div>
+            <div class="grid gap-0.5">
+              <button v-for="p in recent" :key="p.key" @click="activateProject(p)" :title="p.name + ' · ' + relativeTime(p)" class="oil-btn flex items-center gap-2 min-w-0 px-2 py-1.5 rounded-xl text-left hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer">
+                <img v-if="p.customIcon" :src="p.customIcon" class="w-6 h-6 rounded-md object-cover shrink-0" alt="" />
+                <span v-else class="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                  <span v-if="p.customEmoji">{{ p.customEmoji }}</span>
+                  <TechIcon v-else :name="p.customTech || p.tech" :size="13" />
+                </span>
+                <span class="min-w-0"><strong class="block text-xs font-medium truncate" :title="p.name">{{ p.name }}</strong>
 
-    <!-- Top Spatial Header -->
-    <Header
-      ref="headerRef"
-      v-model:searchQuery="searchQuery"
-      :orb-running="orbRunning"
-      :memory-m-b="stats.memoryMB"
-      :active-count="runningCount"
-      @toggle-orb="checkOrb"
-      @add-project="showSyncModal = true"
-      @import-project="showSyncModal = true"
-    />
+                </span>
+              </button>
+            </div>
+          </section>
+        </div>
+        <div class="shrink-0 border-t border-black/5 dark:border-white/10 px-2.5 py-2">
+          <button @click="toggleTheme" class="workspace-nav-button w-full">
+            <component :is="isDark ? Sun : Moon" :size="15" /> {{ isDark ? '浅色外观' : '深色外观' }}
+          </button>
+          <button @click="showSettingsModal = true" class="workspace-nav-button w-full">
+            <Settings :size="15" /> 偏好设置
+          </button>
+        </div>
+      </aside>
 
-    <!-- Main Workspace Area: Sidebar Capsule + Main Stage -->
-    <div class="flex-1 flex overflow-hidden relative z-10">
-      <!-- Left Floating Vertical Capsule Dock (Ref 1 Inspiration) -->
-      <SidebarCapsule
-        v-model:currentView="currentView"
-        :active-count="runningCount"
-        :orb-running="orbRunning"
-        :is-dark="isDark"
-        :has-conflict="totalConflictsCount > 0"
-        @toggle-theme="toggleTheme"
-        @open-settings="showSettingsModal = true"
-        @sync-orb="showSyncModal = true"
-        @clean-cache="handleCleanCache"
-        @export-config="handleExportWorkspace"
-        @import-config="handleImportWorkspace"
-      />
-
-      <!-- Main Stage Area -->
-      <main class="flex-1 overflow-y-auto px-5 pb-24 pt-2">
-        <!-- Hero System Bento Overview (Shown in Bento Mode) -->
-        <BentoHeroStats
-          v-if="currentView === 'bento'"
-          :projects="projects"
+      <div class="flex min-w-0 flex-1 flex-col">
+        <Header
+          ref="headerRef"
+          @submit-search="submitSearch"
+          :workspace-title="workspaceTitle"
+          :show-add-project="activeSection === 'portfolio' || currentView !== 'ports'"
+          v-model:searchQuery="searchQuery"
+          :search-placeholder="headerSearchPlaceholder"
           :active-count="runningCount"
-          :memory-m-b="stats.memoryMB"
+          :has-conflict="totalConflictsCount > 0"
+          :sleeping-all="sleepingAll"
+          :is-dark="isDark"
           @sleep-all="handleSleepAll"
+          @add-project="handleHeaderAddProject"
+          @import-project="handleHeaderAddProject"
+          @open-command-palette="showCommandPalette = true"
+          @open-ports="openPortsView()"
           @clean-cache="handleCleanCache"
-          @open-ports="currentView = 'ports'"
-          @notify="e => toast(e.icon, e.msg)"
+          @export-config="handleExportWorkspace"
+          @import-config="handleImportWorkspace"
+          @toggle-theme="toggleTheme"
+          @open-settings="showSettingsModal = true"
         />
 
-        <!-- Section Title Bar & View Indicator (Shown for project views) -->
-        <div v-if="currentView === 'bento' || currentView === 'launchpad'" class="mb-3 px-1 flex items-center justify-between text-[11px] text-zinc-500 font-medium">
-          <div class="flex items-center space-x-2">
-            <span class="uppercase tracking-wider text-[10px] font-bold text-zinc-700 font-mono">
-              {{ currentView === 'bento' ? '便当盒工程展台' : '应用启动台网格' }}
-            </span>
-            <span class="text-zinc-300">/</span>
-            <span class="text-zinc-500 text-[11px] font-normal">
-              {{ displayedProjects.length }} 个工程接入 · 支持微服务直出与一键 Exec
-            </span>
+        <!-- Main Single-Axis Workspace Stage -->
+        <main class="flex-1 overflow-y-auto px-5 py-4">
+          <div class="max-w-[920px] mx-auto">
+            <!-- Separate Portfolio ("全部项目") Workspace -->
+            <template v-if="activeSection === 'portfolio'">
+              <PortfolioView ref="portfolioView"
+                :items="portfolioItems"
+                :launcher-projects="projects"
+                :search-query="searchQuery"
+                v-model:viewMode="portfolioViewMode"
+                :starting-ids="startingPortfolioIds"
+                :stopping-ids="stoppingPortfolioIds"
+                @open-add="openPortfolioAddModal"
+                @sync-launcher="handleSyncLauncherToPortfolio"
+                @open-detail="openPortfolioDetail"
+                @start-item="handleStartPortfolioItem"
+                @stop-item="handleStopPortfolioItem"
+                @launch-app="handleLaunchPortfolioApp"
+                @open-url="handleOpenBrowser"
+                @open-editor="dir => handleOpenEditor(dir)"
+                @open-terminal="dir => handleOpenTerminal(dir)"
+                @show-finder="p => handleShowFinder(p)"
+                @toggle-pin="handleTogglePortfolioPin"
+                @card-contextmenu="handlePortfolioContextMenu"
+                @clear-search="searchQuery = ''"
+              />
+            </template>
+
+            <!-- Port Manager View -->
+            <template v-else-if="currentView === 'ports'">
+              <PortManagerView
+                :initial-category="portCategory"
+                v-model:searchQuery="searchQuery"
+                @notify="e => toast(e.icon, e.msg)"
+                @ports-updated="handlePortsUpdated"
+              />
+            </template>
+
+            <!-- Primary Launcher Workspace (Grid / Optional List) -->
+            <template v-else>
+              <div class="flex items-center justify-between gap-3 mb-3 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <!-- Optional Custom Tag Filter Chips -->
+                  <button
+                    v-for="tag in allUniqueTags"
+                    :key="tag"
+                    @click="activeFilter = activeFilter === `tag:${tag}` ? 'all' : `tag:${tag}`"
+                    :class="activeFilter === `tag:${tag}`
+                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900 font-semibold'
+                      : 'bg-white/70 hover:bg-white dark:bg-zinc-800/70 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200/70 dark:border-zinc-700/70'"
+                    class="oil-btn px-2.5 py-1 rounded-xl text-[11px] cursor-pointer"
+                  >
+                    #{{ tag }}
+                  </button>
+                </div>
+
+                <!-- Right: Count & Compact View Switch -->
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[11px] text-zinc-600 dark:text-zinc-400">
+                    共 {{ displayedProjects.length }} 个项目
+                  </span>
+
+                  <div class="relative inline-grid grid-cols-2 p-0.5 rounded-xl bg-zinc-200/60 dark:bg-zinc-800/80 text-xs">
+                    <span
+                      aria-hidden="true"
+                      class="oil-sliding-pill absolute top-0.5 bottom-0.5 left-0.5 w-[calc((100%-4px)/2)] rounded-lg bg-white dark:bg-zinc-700 shadow-xs pointer-events-none"
+                      :style="{ transform: `translateX(${currentView === 'launchpad' ? 100 : 0}%)` }"
+                    ></span>
+                    <button
+                      @click="setLauncherView('list')"
+                      :class="currentView === 'list' ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-600 dark:text-zinc-400'"
+                      class="oil-btn relative z-10 px-2 py-1 rounded-lg flex items-center justify-center cursor-pointer"
+                      title="极简启动列表视图"
+                    >
+                      <List :size="13" />
+                    </button>
+                    <button
+                      @click="setLauncherView('launchpad')"
+                      :class="currentView === 'launchpad' ? 'text-zinc-900 dark:text-zinc-100' : 'text-zinc-600 dark:text-zinc-400'"
+                      class="oil-btn relative z-10 px-2 py-1 rounded-lg flex items-center justify-center cursor-pointer"
+                      title="图标网格视图"
+                    >
+                      <LayoutGrid :size="13" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Empty State 1: Fresh Workspace -->
+              <div
+                v-if="totalProjectsCount === 0"
+                class="launcher-surface rounded-2xl p-10 flex flex-col items-center justify-center text-center my-6"
+              >
+                <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mb-3">
+                  <Rocket :size="22" class="text-emerald-600 dark:text-emerald-400" />
+                </div>
+                <h2 class="text-sm font-bold text-zinc-900 dark:text-zinc-100 mb-1">把你常用的本地项目放进来</h2>
+                <p class="text-xs text-zinc-600 dark:text-zinc-400 mb-5 max-w-md leading-relaxed">
+                  无论是 <code class="font-mono">pnpm dev</code> / Python / Go 本地热更新项目，还是 Docker Compose 项目，都可以一键启停、改端口与看日志。
+                </p>
+                <div class="flex items-center gap-2.5">
+                  <button
+                    @click="handleFinderImport"
+                    class="oil-btn px-4 py-2 rounded-xl bg-zinc-900 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <FolderPlus :size="14" />
+                    <span>导入本地项目目录</span>
+                  </button>
+                  <button
+                    @click="showSyncModal = true"
+                    class="oil-btn px-4 py-2 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw :size="13" />
+                    <span>同步 OrbStack 项目</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Empty State 2: Filter without match -->
+              <div
+                v-else-if="displayedProjects.length === 0"
+                class="launcher-surface rounded-2xl py-12 flex flex-col items-center justify-center text-center gap-2"
+              >
+                <Search :size="24" class="text-zinc-400" />
+                <p class="text-xs font-medium text-zinc-700 dark:text-zinc-300">未找到匹配的项目</p>
+                <button
+                  @click="resetFilters"
+                  class="oil-btn text-xs text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  清空搜索与筛选
+                </button>
+              </div>
+
+              <!-- Primary Clean Single-Container Launcher List -->
+              <div
+                v-else-if="currentView === 'list'"
+                ref="listContainerRef"
+                class="launcher-surface rounded-2xl overflow-hidden divide-y divide-zinc-200/70 dark:divide-zinc-800/80"
+              >
+                <ProjectListItem
+                  v-for="(proj, idx) in displayedProjects"
+                  :key="proj.id"
+                  :project="proj"
+                  :has-conflict="getProjectConflicts(proj).length > 0"
+                  :conflicts-list="getProjectConflicts(proj)"
+                  :is-focused="keyboardNavActive && focusedIndex === idx && !selectedProject && !showSyncModal && !showCommandPalette && !showPruneModal && !showSettingsModal"
+                  :is-stopping="stoppingProjectIds.has(proj.id)"
+                  :starting-stage-text="projectProgressText[proj.id] || ''"
+                  @activate="activateProject"
+                  @open-detail="openDetail"
+                  @quick-open="activateProject(proj)"
+                  @quick-start="activateProject"
+                  @rebuild-start="handleRebuildStart"
+                  @stop-project="handleStopProject"
+                  @restart-project="handleRestartProject"
+                  @toggle-mode="handleToggleMode"
+                  @toggle-pin="handleTogglePin"
+                  @open-editor="p => handleOpenEditor(p.projectDir || p.composePath)"
+                  @open-terminal="p => handleOpenTerminal(p.projectDir || p.composePath)"
+                  @open-logs="p => openDetail(p, 'logs')"
+                  @card-contextmenu="handleProjectContextMenu"
+                  @kill-conflict="handleCardKillConflict"
+                  @relocate-project="handleRelocateProject"
+                  @drag-start="handleCardDragStart"
+                  @drag-drop="handleCardDragDrop"
+                  @drag-end="draggingProjectId = null"
+                />
+              </div>
+
+              <!-- Secondary Compact Launchpad Icon Grid -->
+              <div
+                v-else-if="currentView === 'launchpad'"
+                class="grid grid-cols-3 min-[816px]:grid-cols-4 min-[1200px]:grid-cols-5 min-[1456px]:grid-cols-6 gap-y-7 gap-x-4 px-2 py-4"
+              >
+                <AppIcon
+                  @drag-start="handleCardDragStart"
+                  @drag-drop="handleCardDragDrop"
+                  @drag-end="draggingProjectId = null"
+                  v-for="(proj, idx) in displayedProjects"
+                  :key="proj.id"
+                  :project="proj"
+                  :is-focused="keyboardNavActive && focusedIndex === idx && !selectedProject && !showSyncModal && !showCommandPalette && !showPruneModal && !showSettingsModal"
+                  @activate="activateProject"
+                  @open-detail="openDetail"
+                  @quick-open="activateProject(proj)"
+                  @quick-start="activateProject"
+                  @toggle-mode="handleToggleMode"
+                  @toggle-pin="handleTogglePin"
+                  @card-contextmenu="handleProjectContextMenu"
+                />
+              </div>
+            </template>
           </div>
+        </main>
 
-          <div class="flex items-center space-x-3 text-zinc-400 text-[10px]">
-            <span class="flex items-center space-x-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 led-green-light"></span>
-              <span>运行中</span>
-            </span>
-            <span class="flex items-center space-x-1">
-              <span class="w-1.5 h-1.5 rounded-full bg-zinc-300"></span>
-              <span>已休眠</span>
-            </span>
-          </div>
-        </div>
-
-        <!-- 1. Spatial Bento Grid View (Primary Mode) -->
-        <div v-if="currentView === 'bento'" class="grid grid-cols-2 gap-3.5">
-          <BentoProjectCard
-            v-for="(proj, idx) in displayedProjects"
-            :key="proj.id"
-            :project="proj"
-            :batch-mode="isBatchMode"
-            :is-selected="selectedProjectIds.has(proj.id)"
-            :has-conflict="getProjectConflicts(proj).length > 0"
-            :conflicts-list="getProjectConflicts(proj)"
-            :is-focused="focusedIndex === idx && !selectedProject && !showSyncModal"
-            @open-detail="openDetail"
-            @toggle-select="toggleSelectProject"
-            @quick-open="handleOpenBrowser"
-            @quick-start="handleStartProject"
-            @stop-project="handleStopProject"
-            @restart-project="handleRestartProject"
-            @toggle-pin="handleTogglePin"
-            @exec-container="handleExecContainerDirect"
-            @card-contextmenu="handleProjectContextMenu"
-            @kill-conflict="handleCardKillConflict"
-            @notify="e => toast(e.icon, e.msg)"
-          />
-        </div>
-
-        <!-- 2. Classic Launchpad Grid View (Secondary Mode) -->
-        <div v-else-if="currentView === 'launchpad'" class="grid grid-cols-4 gap-y-7 gap-x-4 px-2 py-4">
-          <AppIcon
-            v-for="(proj, idx) in displayedProjects"
-            :key="proj.id"
-            :project="proj"
-            :batch-mode="isBatchMode"
-            :is-selected="selectedProjectIds.has(proj.id)"
-            :has-conflict="getProjectConflicts(proj).length > 0"
-            :conflicts-list="getProjectConflicts(proj)"
-            :is-focused="focusedIndex === idx && !selectedProject && !showSyncModal"
-            @open-detail="openDetail"
-            @toggle-select="toggleSelectProject"
-            @quick-open="handleOpenBrowser"
-            @quick-start="handleStartProject"
-            @toggle-pin="handleTogglePin"
-            @card-contextmenu="handleProjectContextMenu"
-          />
-        </div>
-
-        <!-- 3. Port Manager Embedded View (New Dedicated Mode) -->
-        <div v-else-if="currentView === 'ports'">
-          <PortManagerView
-            v-model:searchQuery="searchQuery"
-            @notify="e => toast(e.icon, e.msg)"
-            @ports-updated="handlePortsUpdated"
-          />
-        </div>
-
-        <!-- Empty State 1: Fresh Workspace Onboarding Card -->
-        <div
-          v-if="currentView !== 'ports' && totalProjectsCount === 0"
-          class="my-8 p-8 rounded-3xl bg-white/70 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/80 shadow-lg backdrop-blur-md flex flex-col items-center justify-center text-center max-w-lg mx-auto"
-        >
-          <div class="w-16 h-16 rounded-2xl bg-gradient-to-tr from-emerald-500/20 to-teal-500/20 dark:from-emerald-950/60 dark:to-teal-900/40 border border-emerald-500/30 flex items-center justify-center text-3xl mb-4 shadow-sm">
-            ✨
-          </div>
-          <h3 class="text-base font-bold text-zinc-800 dark:text-zinc-100 mb-1">欢迎使用 Open-Easy 空间工作台</h3>
-          <p class="text-xs text-zinc-500 dark:text-zinc-400 mb-6 max-w-sm leading-relaxed">
-            当前工作区暂未添加任何本地 Docker Compose 项目。你可以一键同步 OrbStack 已部署服务，或直接导入本地工程目录。
-          </p>
-          <div class="flex items-center space-x-3">
-            <button
-              @click="showSyncModal = true"
-              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold shadow-md transition-all flex items-center space-x-1.5 cursor-pointer active:scale-95"
-            >
-              <span>🔄</span>
-              <span>同步 OrbStack 项目</span>
-            </button>
-            <button
-              @click="handleFinderImport"
-              class="px-4 py-2 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-700 dark:hover:bg-zinc-600 border border-zinc-200 dark:border-zinc-600 text-zinc-700 dark:text-zinc-200 text-xs font-semibold shadow-xs transition-all flex items-center space-x-1.5 cursor-pointer active:scale-95"
-            >
-              <span>📁</span>
-              <span>导入本地目录</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Empty State 2: Filter/Search without match -->
-        <div
-          v-else-if="currentView !== 'ports' && displayedProjects.length === 0"
-          class="h-56 flex flex-col items-center justify-center text-zinc-400 text-xs"
-        >
-          <span class="text-3xl mb-2">🔍</span>
-          <span class="font-medium text-zinc-600 dark:text-zinc-300">未检索到匹配的微服务工程</span>
-          <span class="text-[11px] text-zinc-400 mt-1">请尝试切换底部筛选标签或清除关键词</span>
-        </div>
-      </main>
-    </div>
-
-    <!-- Floating Bottom Action Capsule Dock (Ref 1 & 2 Bottom Pill Inspiration) -->
-    <FloatingDock
-      v-if="currentView !== 'ports'"
-      v-model:activeFilter="activeFilter"
-      :total-count="totalProjectsCount"
-      :running-count="runningCount"
-      :pinned-count="pinnedProjectsCount"
-      :tags="allUniqueTags"
-      :batch-mode="isBatchMode"
-      :selected-count="selectedProjectIds.size"
-      :is-all-selected="displayedProjects.length > 0 && selectedProjectIds.size === displayedProjects.length"
-      @toggle-batch="toggleBatchMode"
-      @batch-start="handleBatchStart"
-      @batch-stop="handleBatchStop"
-      @toggle-select-all="toggleSelectAll"
-    />
-
-    <!-- Centered Project Detail Modal (Spatial Glass Sheet) -->
-    <ProjectDetailModal
-      v-if="selectedProject"
-      :project="selectedProject"
-      :conflict-info="conflicts[selectedProject.frontendPort]"
-      :conflicts-list="getProjectConflicts(selectedProject)"
-      :starting-text="startingText"
-      @close="selectedProject = null"
-      @start-project="handleStartProject"
-      @stop-project="handleStopProject"
-      @restart-project="handleRestartProject"
-      @open-browser="handleOpenBrowser"
-      @open-editor="handleOpenEditor"
-      @open-terminal="handleOpenTerminal"
-      @show-finder="handleShowFinder"
-      @kill-conflict-process="handleKillConflict"
-      @update-url="handleUpdateUrl"
-      @update-icon="handleUpdateIcon"
-      @update-memo="handleUpdateMemo"
-      @update-tags="handleUpdateTags"
-      @remove-project="handleRemoveProject"
-      @notify="e => toast(e.icon, e.msg)"
-    />
-
-    <!-- OrbStack Sync Modal -->
-    <OrbStackSyncModal
-      v-if="showSyncModal"
-      :existing-projects="projects"
-      @close="showSyncModal = false"
-      @imported="handleProjectImported"
-      @open-finder-import="handleFinderImport"
-    />
-
-    <!-- Preferences Settings Modal -->
-    <SettingsModal
-      v-if="showSettingsModal"
-      @close="showSettingsModal = false"
-      @saved="handleSettingsSaved"
-      @theme-change="handleThemeModeChange"
-      @export-config="handleExportWorkspace"
-      @import-config="handleImportWorkspace"
-      @sleep-all="handleSleepAll"
-      @clean-cache="handleCleanCache"
-    />
-
-    <!-- Floating Glass Context Menu -->
-    <div
-      v-if="contextMenu.visible && contextMenu.project"
-      class="fixed z-50 w-48 bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-700/80 rounded-2xl shadow-2xl p-1.5 text-xs text-zinc-700 dark:text-zinc-200 select-none animate-in fade-in zoom-in-95 duration-100"
-      :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
-      @click.stop
-    >
-      <div class="px-2.5 py-1.5 text-[10px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider truncate border-b border-zinc-100 dark:border-zinc-800 mb-1">
-        {{ contextMenu.project.name }}
+        <footer class="shrink-0 h-9 px-5 flex items-center gap-4 text-[11px] text-zinc-600 dark:text-zinc-400 border-t border-black/10 dark:border-white/10">
+          <button @click="checkOrb()" class="flex gap-2 items-center cursor-pointer"><span class="size-2 rounded-full" :class="orbRunning ? 'bg-emerald-500' : 'bg-zinc-400'"></span>Docker {{ orbRunning ? '已连接' : '待机' }}</button>
+          <span>{{ runningCount }} 个项目运行中</span>
+          <span v-if="orbRunning" class="hidden min-[840px]:inline">{{ stats.memoryMB }} MB</span>
+          <button v-if="Object.keys(jobs).length" class="text-emerald-700 dark:text-emerald-400 cursor-pointer" @click="visibleId = visibleId ? '' : Object.keys(jobs).at(-1)">启动任务 · {{ Object.keys(jobs).length }}</button>
+          <button class="ml-auto cursor-pointer" @click="openPortsView()">端口管理</button>
+        </footer>
       </div>
-
-      <!-- Start / Stop -->
-      <button
-        v-if="contextMenu.project.status === 'running'"
-        @click="runMenuAction(() => handleStopProject(contextMenu.project))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>⏹</span>
-        <span>停止运行</span>
-      </button>
-      <button
-        v-else
-        @click="runMenuAction(() => handleStartProject(contextMenu.project))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>▶</span>
-        <span>启动项目</span>
-      </button>
-
-      <!-- Open in browser -->
-      <button
-        v-if="contextMenu.project.frontendUrl"
-        @click="runMenuAction(() => handleOpenBrowser(contextMenu.project.frontendUrl))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>🌐</span>
-        <span>在浏览器打开</span>
-      </button>
-
-      <!-- Open in default IDE -->
-      <button
-        @click="runMenuAction(() => handleOpenEditor(contextMenu.project.composePath))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>💻</span>
-        <span>在默认 IDE 打开</span>
-      </button>
-
-      <!-- Open in terminal -->
-      <button
-        @click="runMenuAction(() => handleOpenTerminal(contextMenu.project.composePath))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>⚡</span>
-        <span>在终端中打开</span>
-      </button>
-
-      <!-- Pin / Unpin -->
-      <button
-        @click="runMenuAction(() => handleTogglePin(contextMenu.project))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>📌</span>
-        <span>{{ contextMenu.project.pinned ? '取消置顶' : '置顶项目' }}</span>
-      </button>
-
-      <div class="h-px bg-zinc-100 dark:bg-zinc-800 my-1"></div>
-
-      <!-- Remove project -->
-      <button
-        @click="runMenuAction(() => handleRemoveProject(contextMenu.project.id))"
-        class="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center space-x-2 cursor-pointer transition-colors"
-      >
-        <span>🗑️</span>
-        <span>从工作台移除</span>
-      </button>
     </div>
+    <div v-if="envItem" class="fixed inset-8 overflow-auto z-[100] bg-white dark:bg-zinc-900 shadow-xl rounded-xl p-4"><button @click="envItem = null">关闭</button><EnvEditorDrawer :project="envItem" :show="true" @close="envItem = null" @toast="toast" /></div>
+    <div v-if="logItem" class="fixed inset-x-6 bottom-10 z-[100] bg-white dark:bg-zinc-900 shadow-xl rounded-xl p-4"><button @click="logItem = null">关闭日志</button><LogsDrawer :project="logItem" :show="true" @close="logItem = null" /></div>
+    <LaunchFeedback :jobs="jobs" :selected="visibleId" :owner="conflictOwner" @select="visibleId = $event" @dismiss="dismiss" @action="jobAction" />
 
-    <!-- Non-intrusive Floating HUD Toast -->
+    <!-- Project Detail Modal (Compact 2-Tab Window) -->
+    <Transition name="oil-modal">
+      <ProjectDetailModal
+        v-if="selectedProject"
+        :project="selectedProject"
+        :conflict-info="conflicts[selectedProject.frontendPort]"
+        :conflicts-list="getProjectConflicts(selectedProject)"
+        :is-stopping="stoppingProjectIds.has(selectedProject.id)"
+        :starting-text="projectProgressText[selectedProject.id] || startingText"
+        :initial-tab="detailInitialTab"
+        :initial-log-service="detailLogService"
+        :last-start-error="projectStartErrors[selectedProject.id] || ''"
+        @close="closeDetail"
+        @start-project="handleStartProject"
+        @rebuild-start="handleRebuildStart"
+        @stop-project="handleStopProject"
+        @restart-project="handleRestartProject"
+        @open-browser="url => handleOpenBrowser(url, selectedProject)"
+        @open-editor="handleOpenEditor"
+        @open-terminal="handleOpenTerminal"
+        @show-finder="handleShowFinder"
+        @toggle-pin="handleTogglePin"
+        @kill-conflict-process="handleKillConflict"
+        @update-url="handleUpdateUrl"
+        @update-icon="handleUpdateIcon"
+        @update-tags="handleUpdateTags"
+        @update-scripts="handleUpdateScripts"
+        @update-config="handleUpdateConfig"
+        @relocate-project="handleRelocateProject"
+        @remove-project="handleRemoveProject"
+        @refresh-projects="refreshProjects"
+        @notify="e => toast(e.icon, e.msg)"
+      />
+    </Transition>
+
+    <!-- Portfolio Detail Modal -->
+    <Transition name="oil-modal">
+      <PortfolioDetailModal
+        v-if="selectedPortfolioItem"
+        :item="selectedPortfolioItem"
+        :is-starting="startingPortfolioIds.has(selectedPortfolioItem.id)"
+        :is-stopping="stoppingPortfolioIds.has(selectedPortfolioItem.id)"
+        @close="closePortfolioDetail"
+        @start-item="handleStartPortfolioItem"
+        @stop-item="handleStopPortfolioItem"
+        @launch-app="handleLaunchPortfolioApp"
+        @open-url="url => handleOpenBrowser(url, selectedPortfolioItem)"
+        @open-editor="dir => handleOpenEditor(dir)"
+        @open-terminal="dir => handleOpenTerminal(dir)"
+        @show-finder="p => handleShowFinder(p)"
+        @toggle-pin="handleTogglePortfolioPin"
+        @update-item="handleUpdatePortfolioItem"
+        @remove-item="handleRemovePortfolioItem"
+        @open-in-launcher="handleOpenInLauncher"
+        @add-to-launcher="handleAddPortfolioToLauncher"
+        @notify="e => toast(e.icon, e.msg)"
+      />
+    </Transition>
+
+    <!-- Add Portfolio Item Modal -->
+    <Transition name="oil-modal">
+      <AddPortfolioModal
+        v-if="showAddPortfolioModal"
+        :initial-tab="addPortfolioInitialTab"
+        :launcher-projects="projects"
+        :existing-items="portfolioItems"
+        @close="showAddPortfolioModal = false"
+        @added="handlePortfolioAdded"
+        @sync-launcher="handleSyncLauncherToPortfolio"
+        @notify="e => toast(e.icon, e.msg)"
+      />
+    </Transition>
+
+    <!-- Global Command Palette (⌘K) -->
+    <Transition name="oil-cmd">
+      <CommandPalette
+        v-if="showCommandPalette"
+        :projects="catalog"
+        @close="showCommandPalette = false"
+        @execute="handleCommandExecute"
+      />
+    </Transition>
+
+    <!-- Add Project / Sync Modal -->
+    <Transition name="oil-modal">
+      <OrbStackSyncModal
+        v-if="showSyncModal"
+        :existing-projects="projects"
+        @close="showSyncModal = false"
+        @imported="handleProjectImported"
+        @open-finder-import="handleFinderImport"
+      />
+    </Transition>
+
+    <!-- Preferences Modal -->
+    <Transition name="oil-modal">
+      <SettingsModal
+        v-if="showSettingsModal"
+        @close="showSettingsModal = false"
+        @saved="handleSettingsSaved"
+        @theme-change="handleThemeModeChange"
+        @export-config="handleExportWorkspace"
+        @import-config="handleImportWorkspace"
+        @sleep-all="handleSleepAll"
+        @clean-cache="handleCleanCache"
+      />
+    </Transition>
+
+    <!-- Visual Docker System Prune Modal -->
+    <Transition name="oil-modal">
+      <SystemPruneModal
+        v-if="showPruneModal"
+        @close="showPruneModal = false"
+        @pruned="handlePruned"
+        @notify="e => toast(e.icon, e.msg)"
+      />
+    </Transition>
+
+    <!-- Context Menu -->
+    <Transition name="oil-popover">
+      <div
+        v-if="contextMenu.visible && contextMenu.project"
+        class="fixed z-50 w-52 bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-700/80 rounded-2xl shadow-2xl p-1.5 text-xs text-zinc-700 dark:text-zinc-200 select-none"
+        :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
+        @click.stop
+      >
+        <div class="px-2.5 py-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 truncate border-b border-zinc-100 dark:border-zinc-800 mb-1">
+          {{ contextMenu.project.name }}
+        </div>
+
+        <template v-if="contextMenu.project.status === 'running'">
+          <button
+            @click="runMenuAction(() => handleStopProject(contextMenu.project))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Square :size="12" class="text-rose-500 fill-current shrink-0" />
+            <span>停止运行</span>
+          </button>
+          <button
+            v-if="contextMenu.project.hasCompose || contextMenu.project.composePath"
+            @click="runMenuAction(() => handleStartInMode(contextMenu.project, (contextMenu.project.launchMode === 'local' || contextMenu.project.launchMode === 'hybrid') ? 'docker' : 'local'))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <RotateCw :size="12" class="text-amber-500 shrink-0" />
+            <span>{{ (contextMenu.project.launchMode === 'local' || contextMenu.project.launchMode === 'hybrid') ? '切换为成品模式并重启' : '切换为开发模式并重启' }}</span>
+          </button>
+        </template>
+        <template v-else-if="contextMenu.project.hasCompose || contextMenu.project.composePath">
+          <button
+            @click="runMenuAction(() => handleStartInMode(contextMenu.project, 'local'))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Play :size="12" class="text-emerald-500 fill-current shrink-0" />
+            <span>开发模式启动</span>
+          </button>
+          <button
+            @click="runMenuAction(() => handleStartInMode(contextMenu.project, 'docker'))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Box :size="12" class="text-sky-500 shrink-0" />
+            <span>成品模式启动</span>
+          </button>
+        </template>
+        <button
+          v-else
+          @click="runMenuAction(() => handleStartProject(contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Play :size="12" class="text-emerald-500 fill-current shrink-0" />
+          <span>开发模式启动</span>
+        </button>
+
+        <button
+          v-if="contextMenu.project.hasBuild && contextMenu.project.composePath"
+          @click="runMenuAction(() => handleRebuildStart(contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Hammer :size="12" class="text-amber-500 shrink-0" />
+          <span>重建镜像并启动</span>
+        </button>
+
+        <button
+          v-if="contextMenu.project.status === 'running'"
+          @click="runMenuAction(() => handleRestartProject(contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <RotateCw :size="12" class="text-zinc-500 shrink-0" />
+          <span>重启项目</span>
+        </button>
+
+        <button
+          v-if="contextMenu.project.configMissing"
+          @click="runMenuAction(() => handleRelocateProject(contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer"
+        >
+          <FolderSearch :size="12" class="shrink-0" />
+          <span>重新定位路径</span>
+        </button>
+
+        <button
+          v-if="contextMenu.project.frontendUrl"
+          @click="runMenuAction(() => handleOpenBrowser(contextMenu.project.frontendUrl, contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Globe :size="12" class="text-zinc-500 shrink-0" />
+          <span>在浏览器打开</span>
+        </button>
+
+        <button
+          @click="runMenuAction(() => openDetail(contextMenu.project, 'run'))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <ScrollText :size="12" class="text-zinc-500 shrink-0" />
+          <span>查看项目详情</span>
+        </button>
+
+        <button
+          @click="runMenuAction(() => handleOpenEditor(contextMenu.project.projectDir || contextMenu.project.composePath))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Code2 :size="12" class="text-zinc-500 shrink-0" />
+          <span>在编辑器打开</span>
+        </button>
+
+        <button
+          @click="runMenuAction(() => handleOpenTerminal(contextMenu.project.projectDir || contextMenu.project.composePath))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Terminal :size="12" class="text-zinc-500 shrink-0" />
+          <span>在终端中打开</span>
+        </button>
+
+        <button
+          @click="runMenuAction(() => handleShowFinder(contextMenu.project.projectDir || contextMenu.project.composePath))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Folder :size="12" class="text-zinc-500 shrink-0" />
+          <span>在访达中显示</span>
+        </button>
+
+        <button
+          @click="runMenuAction(() => handleTogglePin(contextMenu.project))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Pin :size="12" class="text-zinc-500 shrink-0" />
+          <span>{{ contextMenu.project.pinned ? '取消置顶' : '置顶项目' }}</span>
+        </button>
+
+        <div class="h-px bg-zinc-100 dark:bg-zinc-800 my-1"></div>
+
+        <button
+          @click="handleContextRemoveClick(contextMenu.project.id)"
+          :class="contextMenuConfirmRemove ? 'bg-rose-50 dark:bg-rose-950/60 font-semibold' : ''"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer"
+        >
+          <Trash2 :size="12" class="shrink-0" />
+          <span>{{ contextMenuConfirmRemove ? '再次点击确认移除' : '从工作台移除' }}</span>
+        </button>
+      </div>
+    </Transition>
+
+    <!-- Portfolio Context Menu -->
+    <Transition name="oil-popover">
+      <div
+        v-if="portfolioContextMenu.visible && portfolioContextMenu.item"
+        class="fixed z-50 w-52 bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-700/80 rounded-2xl shadow-2xl p-1.5 text-xs text-zinc-700 dark:text-zinc-200 select-none"
+        :style="{ top: `${portfolioContextMenu.y}px`, left: `${portfolioContextMenu.x}px` }"
+        @click.stop
+      >
+        <div class="px-2.5 py-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 truncate border-b border-zinc-100 dark:border-zinc-800 mb-1">
+          {{ portfolioContextMenu.item.name }}
+        </div>
+
+        <template v-if="(portfolioContextMenu.item.kind || 'service') === 'service'">
+          <button
+            v-if="portfolioContextMenu.item.status === 'running'"
+            @click="runPortfolioMenuAction(() => handleStopPortfolioItem(portfolioContextMenu.item))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Square :size="12" class="text-rose-500 fill-current shrink-0" />
+            <span>停止服务</span>
+          </button>
+          <button
+            v-else
+            @click="runPortfolioMenuAction(() => handleStartPortfolioItem(portfolioContextMenu.item))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Play :size="12" class="text-emerald-500 fill-current shrink-0" />
+            <span>一键启动</span>
+          </button>
+          <button
+            v-if="portfolioContextMenu.item.frontendUrl"
+            @click="runPortfolioMenuAction(() => handleOpenBrowser(portfolioContextMenu.item.frontendUrl, portfolioContextMenu.item))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Globe :size="12" class="text-zinc-500 shrink-0" />
+            <span>在浏览器打开</span>
+          </button>
+        </template>
+
+        <template v-else-if="portfolioContextMenu.item.kind === 'app'">
+          <button
+            @click="runPortfolioMenuAction(() => handleLaunchPortfolioApp(portfolioContextMenu.item))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <AppWindow :size="12" class="text-indigo-500 shrink-0" />
+            <span>打开软件</span>
+          </button>
+          <button
+            v-if="portfolioContextMenu.item.status === 'running'"
+            @click="runPortfolioMenuAction(() => handleStopPortfolioItem(portfolioContextMenu.item))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+          >
+            <Square :size="12" class="text-rose-500 fill-current shrink-0" />
+            <span>停止进程</span>
+          </button>
+        </template>
+
+        <button
+          v-if="portfolioContextMenu.item.githubUrl"
+          @click="runPortfolioMenuAction(() => handleOpenBrowser(portfolioContextMenu.item.githubUrl, portfolioContextMenu.item))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <GitBranch :size="12" class="text-zinc-500 shrink-0" />
+          <span>在 GitHub 打开</span>
+        </button>
+
+        <button
+          @click="runPortfolioMenuAction(() => openPortfolioDetail(portfolioContextMenu.item))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <ScrollText :size="12" class="text-zinc-500 shrink-0" />
+          <span>查看详情与编辑</span>
+        </button>
+
+        <button
+          v-if="portfolioContextMenu.item.projectDir"
+          @click="runPortfolioMenuAction(() => handleOpenEditor(portfolioContextMenu.item.projectDir))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Code2 :size="12" class="text-zinc-500 shrink-0" />
+          <span>在编辑器打开</span>
+        </button>
+
+        <button
+          v-if="portfolioContextMenu.item.projectDir"
+          @click="runPortfolioMenuAction(() => handleOpenTerminal(portfolioContextMenu.item.projectDir))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Terminal :size="12" class="text-zinc-500 shrink-0" />
+          <span>在终端中打开</span>
+        </button>
+
+        <button
+          v-if="portfolioContextMenu.item.projectDir || portfolioContextMenu.item.appPath"
+          @click="runPortfolioMenuAction(() => handleShowFinder(portfolioContextMenu.item.projectDir || portfolioContextMenu.item.appPath))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Folder :size="12" class="text-zinc-500 shrink-0" />
+          <span>在访达中显示</span>
+        </button>
+
+        <button
+          @click="runPortfolioMenuAction(() => handleTogglePortfolioPin(portfolioContextMenu.item))"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
+        >
+          <Pin :size="12" class="text-zinc-500 shrink-0" />
+          <span>{{ portfolioContextMenu.item.pinned ? '取消置顶' : '置顶项目' }}</span>
+        </button>
+
+        <div class="h-px bg-zinc-100 dark:bg-zinc-800 my-1"></div>
+
+        <button
+          @click="handlePortfolioContextRemoveClick(portfolioContextMenu.item.id)"
+          :class="portfolioMenuConfirmRemove ? 'bg-rose-50 dark:bg-rose-950/60 font-semibold' : ''"
+          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer"
+        >
+          <Trash2 :size="12" class="shrink-0" />
+          <span>{{ portfolioMenuConfirmRemove ? '再次点击确认移除' : '从全部项目移除' }}</span>
+        </button>
+      </div>
+    </Transition>
+
+    <!-- Floating HUD Toast -->
     <HudToast ref="hudRef" />
   </div>
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, defineAsyncComponent } from 'vue';
+import {
+  FolderOpen,
+  RefreshCw,
+  FolderPlus,
+  Search,
+  Square,
+  Play,
+  RotateCw,
+  Globe,
+  Code2,
+  Terminal,
+  ScrollText,
+  Folder,
+  Pin,
+  Trash2,
+  FolderSearch,
+  Hammer,
+  Network,
+  CirclePlay,
+  CircleAlert,
+  Settings,
+  Sun,
+  Moon,
+  List,
+  LayoutGrid,
+  Rocket,
+  Box,
+  GitBranch,
+  AppWindow
+} from 'lucide-vue-next';
+import { searchProjects, mergeProjects, lastUse, defaultAction } from './utils/launcher.js';
+import { useLaunchFeedback } from './composables/useLaunchFeedback.js';
+import LaunchFeedback from './components/LaunchFeedback.vue';
+import TechIcon from './components/TechIcon.vue';
 import Header from './components/Header.vue';
-import SidebarCapsule from './components/SidebarCapsule.vue';
-import BentoHeroStats from './components/BentoHeroStats.vue';
-import BentoProjectCard from './components/BentoProjectCard.vue';
-import FloatingDock from './components/FloatingDock.vue';
+import ProjectListItem from './components/ProjectListItem.vue';
 import AppIcon from './components/AppIcon.vue';
-import ProjectDetailModal from './components/ProjectDetailModal.vue';
+import PortfolioView from './components/PortfolioView.vue';
+import AddPortfolioModal from './components/AddPortfolioModal.vue';
 import OrbStackSyncModal from './components/OrbStackSyncModal.vue';
 import HudToast from './components/HudToast.vue';
 import SettingsModal from './components/SettingsModal.vue';
 import PortManagerView from './components/PortManagerView.vue';
+import CommandPalette from './components/CommandPalette.vue';
+import SystemPruneModal from './components/SystemPruneModal.vue';
+import { useTheme } from './composables/useTheme.js';
+import { useKeyboardNav } from './composables/useKeyboardNav.js';
+import { stagger as staggerRows } from './utils/motionKit.js';
+
+const ProjectDetailModal = defineAsyncComponent(() => import('./components/ProjectDetailModal.vue'));
+const PortfolioDetailModal = defineAsyncComponent(() => import('./components/PortfolioDetailModal.vue'));
 
 const headerRef = ref(null);
 const hudRef = ref(null);
+const listContainerRef = ref(null);
+
 const searchQuery = ref('');
 const orbRunning = ref(true);
 const projects = ref([]);
-const selectedProject = ref(null);
+const selectedProjectId = ref(null);
+const selectedProject = computed(() => projects.value.find((p) => p.id === selectedProjectId.value) || null);
+const startingProjectIds = ref(new Set());
+const stoppingProjectIds = ref(new Set());
+const sleepingAll = ref(false);
+const projectProgressText = ref({});
 const showSyncModal = ref(false);
 const showSettingsModal = ref(false);
+const showCommandPalette = ref(false);
+const showPruneModal = ref(false);
+const detailInitialTab = ref('run');
+const detailLogService = ref('');
+const projectStartErrors = ref({});
+const draggingProjectId = ref(null);
 const conflicts = ref({});
-const startingText = ref('正在启动并探活中...');
+const startingText = ref('正在启动并探活...');
 const stats = ref({ running: true, containerCount: 0, memoryMB: 0 });
-
-// Batch Selection Mode State
-const isBatchMode = ref(false);
-const selectedProjectIds = ref(new Set());
-
-// VisionOS Theme System (Light warm sand vs Dark obsidian vs Follow system)
-const isDark = ref(false);
-const themeMode = ref('system'); // 'light' | 'dark' | 'system'
 const currentPollInterval = ref(5000);
 
-function computeIsDark(mode) {
-  if (mode === 'dark') return true;
-  if (mode === 'light') return false;
-  return Boolean(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+const {
+  isDark,
+  themeMode,
+  computeIsDark,
+  applyTheme,
+  handleThemeModeChange,
+  initTheme,
+  toggleTheme
+} = useTheme(toast);
+
+// Strictly isolated browser preview fixture (used ONLY when !window.electronAPI, e.g. Vite visual audit)
+function createBrowserPreviewProjects() {
+  return [
+    {
+      id: 'preview-web',
+      name: 'open-easy-web',
+      projectDir: '/workspace/open-easy-web',
+      projectType: 'local',
+      launchMode: 'local',
+      devCommand: 'pnpm dev',
+      detectedScripts: [
+        { name: 'dev', command: 'pnpm dev', raw: 'vite --port 5173' },
+        { name: 'build', command: 'pnpm build', raw: 'vite build' }
+      ],
+      hasCompose: false,
+      composePath: '',
+      tech: 'Vite',
+      frontendPort: 5173,
+      frontendUrl: 'http://localhost:5173',
+      status: 'running',
+      devPid: 48210,
+      gitBranch: 'main',
+      pinned: true,
+      tags: ['前端'],
+      scripts: []
+    },
+    {
+      id: 'preview-api',
+      name: 'saas-api-stack',
+      projectDir: '/workspace/saas-api-stack',
+      projectType: 'compose',
+      launchMode: 'hybrid',
+      devCommand: 'pnpm run start:dev',
+      detectedScripts: [
+        { name: 'start:dev', command: 'pnpm run start:dev', raw: 'nest start --watch' }
+      ],
+      hasCompose: true,
+      composePath: '/workspace/saas-api-stack/docker-compose.yml',
+      composeOverrides: ['docker-compose.dev.yml'],
+      composeOverride: '',
+      tech: 'NestJS',
+      frontendPort: 3000,
+      frontendUrl: 'http://localhost:3000',
+      status: 'running',
+      devPid: 48912,
+      gitBranch: 'feat/billing',
+      services: ['postgres', 'redis', 'api'],
+      databases: [{ service: 'postgres', type: 'postgres', label: 'Postgres', port: 5432, uri: 'postgres://localhost:5432/app' }],
+      pinned: false,
+      tags: ['后端'],
+      scripts: []
+    },
+    {
+      id: 'preview-worker',
+      name: 'billing-worker',
+      projectDir: '/workspace/billing-worker',
+      projectType: 'compose',
+      launchMode: 'docker',
+      devCommand: 'go run .',
+      detectedScripts: [],
+      hasCompose: true,
+      composePath: '/workspace/billing-worker/docker-compose.yml',
+      composeOverrides: [],
+      composeOverride: '',
+      hasBuild: true,
+      sourceChanged: true,
+      sourceChangedReason: '工作区存在未提交的代码改动',
+      tech: 'Go',
+      frontendPort: 8080,
+      frontendUrl: 'http://localhost:8080',
+      status: 'stopped',
+      gitBranch: 'main',
+      gitDirty: true,
+      services: ['worker'],
+      pinned: false,
+      tags: [],
+      scripts: []
+    },
+    {
+      id: 'preview-docs',
+      name: 'docs-portal',
+      projectDir: '/workspace/docs-portal',
+      projectType: 'compose',
+      launchMode: 'docker-watch',
+      devCommand: 'npm run dev',
+      detectedScripts: [{ name: 'dev', command: 'npm run dev', raw: 'next dev' }],
+      hasCompose: true,
+      composePath: '/workspace/docs-portal/compose.yml',
+      composeOverrides: ['compose.dev.yml'],
+      composeOverride: 'compose.dev.yml',
+      hasBuild: true,
+      hasWatch: true,
+      tech: 'Next.js',
+      frontendPort: 3001,
+      frontendUrl: 'http://localhost:3001',
+      status: 'stopped',
+      gitBranch: 'main',
+      services: ['docs'],
+      pinned: false,
+      tags: [],
+      scripts: []
+    }
+  ];
 }
 
-function applyTheme(dark) {
-  isDark.value = dark;
-  if (dark) {
-    document.documentElement.classList.add('dark');
-  } else {
-    document.documentElement.classList.remove('dark');
-  }
-  if (window.electronAPI?.setTheme) {
-    window.electronAPI.setTheme(dark ? 'dark' : 'light');
-  }
-}
-
-function handleThemeModeChange(mode) {
-  themeMode.value = mode;
-  localStorage.setItem('open-easy-theme-mode', mode);
-  applyTheme(computeIsDark(mode));
-}
-
-function initTheme() {
-  const savedMode = localStorage.getItem('open-easy-theme-mode');
-  if (savedMode) {
-    themeMode.value = savedMode;
-  }
-  applyTheme(computeIsDark(themeMode.value));
-
-  if (window.matchMedia) {
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    media.addEventListener('change', (e) => {
-      if (themeMode.value === 'system') {
-        applyTheme(e.matches);
-      }
-    });
-  }
-}
-
-function toggleTheme() {
-  const nextDark = !isDark.value;
-  themeMode.value = nextDark ? 'dark' : 'light';
-  localStorage.setItem('open-easy-theme-mode', themeMode.value);
-  if (window.electronAPI?.updateSettings) {
-    window.electronAPI.updateSettings({ themeMode: themeMode.value }).catch(() => {});
-  }
-  applyTheme(nextDark);
-  toast(nextDark ? '🌙' : '☀️', `已切换至${nextDark ? '深色空间' : '暖色明亮'}主题`);
+function createBrowserPreviewPortfolioItems() {
+  return [
+    {
+      id: 'pf-preview-web',
+      kind: 'service',
+      linkedProjectId: 'preview-web',
+      name: 'open-easy-web',
+      description: '前端开发服务（与启动台联动）',
+      tech: 'Vite',
+      frontendPort: 5173,
+      frontendUrl: 'http://localhost:5173',
+      projectDir: '/workspace/open-easy-web',
+      status: 'running',
+      pinned: true,
+      tags: ['前端']
+    },
+    {
+      id: 'pf-preview-app',
+      kind: 'app',
+      name: 'OrbStack Desktop',
+      description: 'macOS 原生容器与 Linux 桌面工具',
+      tech: 'macOS App',
+      appPath: '/Applications/OrbStack.app',
+      status: 'idle',
+      pinned: false,
+      tags: ['软件']
+    },
+    {
+      id: 'pf-preview-gh',
+      kind: 'github',
+      name: 'open-easy',
+      description: 'macOS native project launcher & portfolio hub',
+      tech: 'Vue',
+      githubUrl: 'https://github.com/open-easy/open-easy',
+      repoMeta: { fullName: 'open-easy/open-easy', language: 'Vue', stars: 128 },
+      status: 'idle',
+      pinned: false,
+      tags: ['开源']
+    }
+  ];
 }
 
 function handleSettingsSaved(newSettings) {
-  toast('⚙️', '偏好设置已更新并生效');
+  if (newSettings?.shortcutWarning) {
+    toast('⚠️', newSettings.shortcutWarning);
+  } else {
+    toast('⚙️', '偏好设置已更新并生效');
+  }
   if (newSettings?.themeMode) {
     handleThemeModeChange(newSettings.themeMode);
+  }
+  if (newSettings?.defaultSection === 'portfolio' || newSettings?.defaultSection === 'launcher') {
+    activeSection.value = newSettings.defaultSection;
+  }
+  if (newSettings?.defaultView) {
+    const normalized = newSettings.defaultView === 'bento' ? 'launchpad' : newSettings.defaultView;
+    if (normalized !== 'ports') {
+      lastLauncherView.value = normalized;
+    }
+    if (activeSection.value === 'launcher') {
+      currentView.value = normalized;
+    }
   }
   if (newSettings?.pollInterval) {
     currentPollInterval.value = newSettings.pollInterval;
   }
 }
 
-// View modes & filters
-const currentView = ref('bento'); // 'bento' | 'launchpad'
-const activeFilter = ref('all'); // 'all' | 'running' | 'database' | 'pinned' | 'tag:xxx'
+const activeSection = ref('launcher'); // 'launcher' | 'portfolio'
+const currentView = ref('launchpad'); // 'launchpad' | 'list' | 'ports'
+const lastLauncherView = ref('launchpad');
+const savedPortfolioView = typeof localStorage !== 'undefined' ? localStorage.getItem('open-easy-portfolio-view') : '';
+const portfolioViewMode = ref(savedPortfolioView === 'list' ? 'list' : 'launchpad');
+watch(portfolioViewMode, (mode) => {
+  try {
+    localStorage.setItem('open-easy-portfolio-view', mode);
+  } catch {}
+});
+const activeFilter = ref('all'); // 'all' | 'running' | 'pinned' | 'tag:xxx'
 const focusedIndex = ref(0);
+const keyboardNavActive = ref(false);
 
-// Unique tags extracted from all projects
+const portfolioItems = ref([]);
+const selectedPortfolioId = ref(null);
+const selectedPortfolioItem = computed(() => portfolioItems.value.find((p) => p.id === selectedPortfolioId.value) || null);
+const showAddPortfolioModal = ref(false);
+const addPortfolioInitialTab = ref('sync');
+const startingPortfolioIds = ref(new Set());
+const stoppingPortfolioIds = ref(new Set());
+
+watch(activeSection, (sec) => {
+  if (sec === 'portfolio') {
+    refreshPortfolioItems();
+  }
+});
+
+const headerSearchPlaceholder = computed(() => {
+  if (activeSection.value === 'portfolio') return '搜索全部项目、软件、GitHub 或标签...';
+  return currentView.value === 'ports' ? '搜索端口、进程名或 PID…' : '搜索项目、端口或标签...';
+});
+
+function handleHeaderAddProject() {
+  if (activeSection.value === 'portfolio') {
+    const hasUnsynced = projects.value.some((lp) => {
+      return !portfolioItems.value.some((it) => {
+        if (it.linkedProjectId && it.linkedProjectId === lp.id) return true;
+        if ((it.kind || 'service') !== 'service') return false;
+        if (lp.composePath && it.composePath && lp.composePath === it.composePath) return true;
+        if (lp.projectDir && it.projectDir && lp.projectDir === it.projectDir) return true;
+        return false;
+      });
+    });
+    openPortfolioAddModal(hasUnsynced ? 'sync' : 'scan');
+  } else {
+    showSyncModal.value = true;
+  }
+}
+
+const portCategory = ref('dev');
+
+function openPortsView(category = 'dev') {
+  portCategory.value = category;
+  if (activeSection.value !== 'launcher' || currentView.value !== 'ports') searchQuery.value = '';
+  if (currentView.value !== 'ports') {
+    lastLauncherView.value = currentView.value;
+  }
+  activeSection.value = 'launcher';
+  currentView.value = 'ports';
+}
+
+function setLauncherView(view) {
+  currentView.value = view;
+  lastLauncherView.value = view;
+  if (window.electronAPI?.updateSettings) {
+    window.electronAPI.updateSettings({ defaultView: view }).catch(() => {});
+  }
+}
+
+const totalProjectsCount = computed(() => projects.value.length);
+const runningCount = computed(() => projects.value.filter((p) => p.status === 'running').length);
+const pinnedProjectsCount = computed(() => projects.value.filter((p) => p.pinned).length);
+
+const usage = ref({});
+const { jobs, visibleId, begin, progress, finish, dismiss, reconcile } = useLaunchFeedback();
+const LogsDrawer = defineAsyncComponent(() => import('./components/detail/LogsDrawer.vue'));
+const logItem = ref(null);
+const portfolioView = ref(null);
+const envItem = ref(null);
+const EnvEditorDrawer = defineAsyncComponent(() => import('./components/detail/EnvEditorDrawer.vue'));
+function portfolioKey(item) {
+  return projects.value.some(p => p.id === item.linkedProjectId) ? item.linkedProjectId : 'portfolio:' + item.id;
+}
+
+function decorate(p) {
+  const key = p.portfolio ? portfolioKey(p) : p.id;
+  const job = jobs.value[key];
+  const status = job?.state === 'starting' ? 'starting' : p.status;
+  const issue = p.configMissing || p.pathMissing ? '路径失效'
+    : job?.state === 'failed' ? '启动失败'
+    : status === 'stopped' && !p.portfolio && getProjectConflicts(p).length ? '端口占用' : '';
+  return { ...p, key, status, issue, usage: usage.value[key] };
+}
+
+const launcherItems = computed(() => projects.value.map(decorate));
+const catalog = computed(() => mergeProjects(projects.value, portfolioItems.value).map(decorate));
+const recent = computed(() => catalog.value.filter(lastUse).sort((a,b) => lastUse(b) - lastUse(a)).slice(0,4));
+function relativeTime(p) {
+  const min = Math.floor((Date.now() - lastUse(p)) / 60000);
+  if (min < 1) return '刚刚';
+  if (min < 60) return min + ' 分钟前';
+  if (min < 1440) return Math.floor(min / 60) + ' 小时前';
+  return Math.floor(min / 1440) + ' 天前';
+}
+
+async function clearUsage() {
+  try {
+    await window.electronAPI?.clearUsage();
+    usage.value = {};
+  } catch (err) { toast('⚠️', err.message); }
+}
+
+watch(searchQuery, () => { focusedIndex.value = 0; });
+function submitSearch() {
+  if (!searchQuery.value.trim()) return;
+  if (activeSection.value === 'portfolio') {
+    const first = portfolioView.value?.firstResult;
+    if (first) activateProject(catalog.value.find(p => p.key === portfolioKey(first)));
+  } else if (currentView.value !== 'ports') activateProject(displayedProjects.value[0]);
+}
+
+function showDetails(p) {
+  if (p.portfolio) openPortfolioDetail(p);
+  else openDetail(p);
+}
+
+function showLogsFor(p) {
+  if (p.portfolio) logItem.value = { ...p, id: p.key };
+  else openDetail(p, 'logs');
+}
+
+function stopItem(p) {
+  return p.portfolio ? handleStopPortfolioItem(p) : handleStopProject(p);
+}
+
+function activateProject(p) {
+  if (!p) return;
+  const id = p.key || p.id;
+  switch (defaultAction(p)) {
+    case 'detail': return showDetails(p);
+    case 'web': return handleOpenBrowser(p.kind === 'github' ? p.githubUrl : p.frontendUrl, p);
+    case 'app': return p.portfolio ? handleLaunchPortfolioApp(p) : handleStartProject(p);
+    case 'start': return p.portfolio ? handleStartPortfolioItem(p) : handleStartProject(p);
+    case 'progress':
+      if (!jobs.value[id] && !p.waitingForReady) return showDetails(p);
+      if (!jobs.value[id]) {
+        begin(id, p);
+        if (p.waitingForReady) finish(id, { success: true, ready: false });
+      }
+      visibleId.value = id;
+      break;
+    case 'diagnose':
+      if (jobs.value[id]?.state !== 'failed') {
+        begin(id, p);
+        const missing = p.configMissing || p.pathMissing;
+        if (!missing) {
+          dismiss(id);
+          return p.portfolio ? handleStartPortfolioItem(p) : handleStartProject(p);
+        }
+        finish(id, { error: missing ? '路径不存在' : '端口占用' }, missing ? null : getProjectConflicts(p)[0]);
+      }
+      visibleId.value = id;
+  }
+}
+
+function completeLaunch(id, result) {
+  if (!jobs.value[id]) return;
+  if (result?.canceled) return dismiss(id);
+  if (result?.usage) usage.value[id] = result.usage;
+  if (result?.usageError) toast('⚠️', result.usageError);
+  finish(id, result);
+  if (!result?.success) {
+    if (selectedProjectId.value === id) closeDetail();
+    if (selectedPortfolioItem.value && portfolioKey(selectedPortfolioItem.value) === id) closePortfolioDetail();
+  }
+}
+
+const conflictOwner = computed(() => {
+  const job = jobs.value[visibleId.value];
+  if (job?.problem?.kind !== 'port') return null;
+  const target = projects.value.find(p => p.id === job.id);
+  const conflict = job.conflict || (target ? getProjectConflicts(target)[0] : null);
+  if (!conflict) return null;
+  return projects.value.find(p => p.status === 'running' &&
+    (conflict.pid && p.devPid === conflict.pid));
+});
+
+async function jobAction(action) {
+  const job = jobs.value[visibleId.value];
+  if (!job) return;
+  const p = catalog.value.find(item => item.key === job.id) || job.project;
+  switch (action) {
+    case 'stop': return stopItem(p);
+    case 'retry':
+      if (!p.portfolio) return handleStartProject(p, job.options);
+      return p.kind === 'app' ? handleLaunchPortfolioApp(p) : handleStartPortfolioItem(p);
+    case 'owner': return openDetail(conflictOwner.value);
+    case 'open-existing': return handleOpenBrowser(job.conflict.openUrl, p);
+    case 'settings': return p.portfolio ? showDetails(p) : openDetail(p, 'settings');
+    case 'ports': visibleId.value = ''; return openPortsView('conflict');
+    case 'path': return handleRelocateProject(p);
+    case 'env':
+      if (p.portfolio) envItem.value = p;
+      else openDetail(p, 'env');
+      return;
+    case 'terminal': return handleOpenTerminal(p.projectDir || p.composePath);
+    case 'docker':
+      try {
+        const res = await window.electronAPI.ensureOrbRunning();
+        if (res?.error) toast('⚠️', res.error);
+        await checkOrb(true);
+      } catch (err) { toast('⚠️', err.message); }
+  }
+}
+
+const baseFilterTabs = computed(() => [
+  { id: 'all', label: '启动台', icon: LayoutGrid, count: totalProjectsCount.value },
+  { id: 'running', label: '运行中', icon: CirclePlay, count: runningCount.value },
+  { id: 'pinned', label: '已置顶', icon: Pin, count: pinnedProjectsCount.value },
+  { id: 'issues', label: '需要处理', icon: CircleAlert, count: launcherItems.value.filter(p => p.issue).length }
+]);
+
+const workspaceTitle = computed(() => {
+  if (activeSection.value === 'portfolio') return '全部项目';
+  if (currentView.value === 'ports') return '端口管理';
+  return baseFilterTabs.value.find(tab => tab.id === activeFilter.value)?.label || '启动台';
+});
+
+function isLauncherFilter(filter) {
+  return activeSection.value === 'launcher' && currentView.value !== 'ports' && activeFilter.value === filter;
+}
+
+function openLauncherFilter(filter) {
+  if (activeSection.value !== 'launcher' || currentView.value === 'ports') searchQuery.value = '';
+  activeSection.value = 'launcher';
+  if (currentView.value === 'ports') currentView.value = lastLauncherView.value;
+  activeFilter.value = filter;
+}
+
+function openPortfolioView() {
+  activeSection.value = 'portfolio';
+}
+
 const allUniqueTags = computed(() => {
   const set = new Set();
   projects.value.forEach((p) => {
@@ -467,21 +1223,10 @@ const allUniqueTags = computed(() => {
   return Array.from(set);
 });
 
-// Filtered and sorted project list
 const displayedProjects = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
-  let list = projects.value;
-
-  if (q) {
-    list = list.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.tech.toLowerCase().includes(q) ||
-        String(p.frontendPort).includes(q) ||
-        (Array.isArray(p.tags) && p.tags.some((t) => t.toLowerCase().includes(q)))
-    );
-  }
-
+  let list = launcherItems.value;
+  if (activeFilter.value === 'issues') list = list.filter(p => p.issue);
   if (activeFilter.value === 'running') {
     list = list.filter((p) => p.status === 'running');
   } else if (activeFilter.value === 'pinned') {
@@ -491,23 +1236,17 @@ const displayedProjects = computed(() => {
     list = list.filter((p) => Array.isArray(p.tags) && p.tags.includes(targetTag));
   }
 
-  return [...list].sort((a, b) => {
-    const pinA = a.pinned ? 1 : 0;
-    const pinB = b.pinned ? 1 : 0;
-    return pinB - pinA;
-  });
+  if (q) return searchProjects(list, q);
+  return [...list].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
 });
 
-const totalProjectsCount = computed(() => projects.value.length);
-const runningCount = computed(() => projects.value.filter((p) => p.status === 'running').length);
-const pinnedProjectsCount = computed(() => projects.value.filter((p) => p.pinned).length);
+function resetFilters() {
+  searchQuery.value = '';
+  activeFilter.value = 'all';
+}
 
-// Extract all occupied port conflict diagnostics for a given project
 function getProjectConflicts(proj) {
-  if (!proj || !conflicts.value) return [];
-  // If this project is running, its own listening containers are NOT an external conflict!
-  if (proj.status === 'running') return [];
-
+  if (!proj || !conflicts.value || proj.status === 'running' || proj.status === 'starting') return [];
   const ports = Array.isArray(proj.hostPorts) && proj.hostPorts.length > 0
     ? proj.hostPorts
     : (proj.frontendPort ? [proj.frontendPort] : []);
@@ -529,14 +1268,16 @@ const totalConflictsCount = computed(() => {
   return count;
 });
 
-// Floating Glass Context Menu State
 const contextMenu = ref({ visible: false, x: 0, y: 0, project: null });
+const contextMenuConfirmRemove = ref(false);
 
 function handleProjectContextMenu(event, project) {
   event.preventDefault();
   event.stopPropagation();
-  const menuWidth = 192;
-  const menuHeight = 260;
+  closePortfolioContextMenu();
+  contextMenuConfirmRemove.value = false;
+  const menuWidth = 208;
+  const menuHeight = 360;
   const x = Math.min(event.clientX, window.innerWidth - menuWidth - 10);
   const y = Math.min(event.clientY, window.innerHeight - menuHeight - 10);
   contextMenu.value = {
@@ -549,423 +1290,906 @@ function handleProjectContextMenu(event, project) {
 
 function closeContextMenu() {
   contextMenu.value.visible = false;
+  contextMenuConfirmRemove.value = false;
+}
+
+const portfolioContextMenu = ref({ visible: false, x: 0, y: 0, item: null });
+const portfolioMenuConfirmRemove = ref(false);
+
+function handlePortfolioContextMenu(event, item) {
+  event.preventDefault();
+  event.stopPropagation();
+  closeContextMenu();
+  portfolioMenuConfirmRemove.value = false;
+  const menuWidth = 208;
+  const menuHeight = 320;
+  const x = Math.min(event.clientX, window.innerWidth - menuWidth - 10);
+  const y = Math.min(event.clientY, window.innerHeight - menuHeight - 10);
+  portfolioContextMenu.value = {
+    visible: true,
+    x: Math.max(10, x),
+    y: Math.max(10, y),
+    item
+  };
+}
+
+function closePortfolioContextMenu() {
+  portfolioContextMenu.value.visible = false;
+  portfolioMenuConfirmRemove.value = false;
+}
+
+function closeAllContextMenus() {
+  closeContextMenu();
+  closePortfolioContextMenu();
+}
+
+function handlePortfolioContextRemoveClick(id) {
+  if (!portfolioMenuConfirmRemove.value) {
+    portfolioMenuConfirmRemove.value = true;
+    return;
+  }
+  runPortfolioMenuAction(() => handleRemovePortfolioItem(id));
+}
+
+function runPortfolioMenuAction(action) {
+  closePortfolioContextMenu();
+  if (typeof action === 'function') action();
+}
+
+function handleContextRemoveClick(id) {
+  if (!contextMenuConfirmRemove.value) {
+    contextMenuConfirmRemove.value = true;
+    return;
+  }
+  runMenuAction(() => handleRemoveProject(id));
 }
 
 function runMenuAction(action) {
   closeContextMenu();
-  if (typeof action === 'function') {
-    action();
-  }
+  if (typeof action === 'function') action();
 }
 
-// Toast Helper
 function toast(icon, msg, duration = 2400) {
   if (hudRef.value) {
     hudRef.value.show(icon, msg, duration);
   }
 }
 
-// Initial Data Load
-async function checkOrb() {
-  if (window.electronAPI) {
-    const res = await window.electronAPI.checkOrbStatus();
-    orbRunning.value = res.running;
-    if (res.running) {
-      toast('🟢', 'OrbStack 引擎运行中');
-    } else {
-      toast('⚪', 'OrbStack 已待机 (点击项目将自动自愈唤醒)');
-    }
+async function checkOrb(silent = false) {
+  if (!window.electronAPI) {
+    if (!silent) toast('🟢', 'OrbStack 预览模式');
+    return;
+  }
+  const res = await window.electronAPI.checkOrbStatus();
+  orbRunning.value = res.running;
+  if (!silent) {
+    toast(res.running ? '🟢' : '⚪', res.running ? 'Docker 引擎运行中' : 'Docker 引擎待机（启动容器项目时将自动唤醒）');
   }
 }
 
+let hasAnimatedEntrance = false;
 let isRefreshing = false;
-async function refreshProjects() {
-  if (isRefreshing) return;
-  isRefreshing = true;
-  try {
-    if (window.electronAPI) {
-      const list = await window.electronAPI.listProjects();
-      projects.value = list;
+let refreshGeneration = 0;
+let pendingRefreshOptions = null;
+let lastStatsFetchAt = 0;
 
-      // Batch check port conflicts for all stopped projects in a single lsof call
-      const portsToCheck = [];
-      for (const p of list) {
-        if (p.status !== 'running') {
-          if (Array.isArray(p.hostPorts) && p.hostPorts.length > 0) {
-            portsToCheck.push(...p.hostPorts);
-          } else if (p.frontendPort) {
-            portsToCheck.push(p.frontendPort);
-          }
+async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
+  if (isRefreshing) {
+    pendingRefreshOptions = {
+      forceGit: Boolean(pendingRefreshOptions?.forceGit || forceGit),
+      forceStats: Boolean(pendingRefreshOptions?.forceStats || forceStats)
+    };
+    return;
+  }
+  isRefreshing = true;
+  const myGen = ++refreshGeneration;
+  try {
+    if (!window.electronAPI) {
+      if (projects.value.length === 0) {
+        projects.value = createBrowserPreviewProjects();
+        stats.value = { running: true, containerCount: 2, memoryMB: 340 };
+      }
+      return;
+    }
+
+    const includePortfolio = activeSection.value === 'portfolio' || Object.keys(jobs.value).some(id => id.startsWith('portfolio:'));
+    const result = await window.electronAPI.listProjects({ forceGit, includePortfolio });
+    const list = includePortfolio ? result.projects : result;
+    if (includePortfolio && myGen === refreshGeneration) applyPortfolioList(result.portfolio);
+    if (myGen === refreshGeneration) {
+      projects.value = list.map((p) =>
+        startingProjectIds.value.has(p.id) ? { ...p, status: 'starting' } : p
+      );
+      for (const p of projects.value) reconcile(p.id, p);
+    }
+
+    const portsToCheck = [];
+    for (const p of list) {
+      if (p.status !== 'running') {
+        if (Array.isArray(p.hostPorts) && p.hostPorts.length > 0) {
+          portsToCheck.push(...p.hostPorts);
+        } else if (p.frontendPort) {
+          portsToCheck.push(p.frontendPort);
         }
       }
+    }
 
-      if (window.electronAPI.checkPortsConflict && portsToCheck.length > 0) {
-        const batchResults = await window.electronAPI.checkPortsConflict(portsToCheck);
-        conflicts.value = batchResults || {};
-      } else if (portsToCheck.length === 0) {
-        conflicts.value = {};
-      }
+    if (window.electronAPI.checkPortsConflict && portsToCheck.length > 0) {
+      const batchResults = await window.electronAPI.checkPortsConflict(portsToCheck);
+      conflicts.value = batchResults || {};
+    } else if (portsToCheck.length === 0) {
+      conflicts.value = {};
+    }
 
-      // Refresh stats
+    const now = Date.now();
+    if (forceStats || now - lastStatsFetchAt >= 10000) {
+      lastStatsFetchAt = now;
       const s = await window.electronAPI.getStats();
       stats.value = s;
+      if (typeof s?.running === 'boolean') {
+        orbRunning.value = s.running;
+      }
     }
   } catch (err) {
     console.warn('[Open-Easy] refreshProjects error:', err);
   } finally {
     isRefreshing = false;
+    if (!hasAnimatedEntrance && projects.value.length > 0) {
+      hasAnimatedEntrance = true;
+      nextTick(() => {
+        const rows = listContainerRef.value?.querySelectorAll('.project-row');
+        if (rows && rows.length > 0) {
+          staggerRows(rows, { from: 'up', distance: 8, gap: 36, maxTotal: 360, feel: 'glide' });
+        }
+      });
+    }
+    if (pendingRefreshOptions) {
+      const nextOpts = pendingRefreshOptions;
+      pendingRefreshOptions = null;
+      await refreshProjects(nextOpts);
+    }
   }
 }
 
-function openDetail(project) {
-  selectedProject.value = project;
+function applyPortfolioList(list) {
+  portfolioItems.value = list.map((p) =>
+    startingPortfolioIds.value.has(p.id) ? { ...p, status: 'starting' } : p
+  );
+  for (const p of portfolioItems.value) reconcile("portfolio:" + p.id, p);
 }
 
-// Start Project with Auto-Healing & Browser Launch
-async function handleStartProject(project) {
+async function refreshPortfolioItems() {
+  try {
+    if (!window.electronAPI?.listPortfolioItems) {
+      if (portfolioItems.value.length === 0) {
+        portfolioItems.value = createBrowserPreviewPortfolioItems();
+      }
+      return;
+    }
+    const list = await window.electronAPI.listPortfolioItems();
+    if (Array.isArray(list)) applyPortfolioList(list);
+  } catch (err) {
+    console.warn('[Open-Easy] refreshPortfolioItems error:', err);
+  }
+}
+
+function openPortfolioAddModal(tab = 'sync') {
+  addPortfolioInitialTab.value = tab || 'sync';
+  showAddPortfolioModal.value = true;
+}
+
+function openPortfolioDetail(item) {
+  selectedPortfolioId.value = item?.id || null;
+}
+
+function closePortfolioDetail() {
+  selectedPortfolioId.value = null;
+}
+
+async function handleSyncLauncherToPortfolio() {
+  if (!window.electronAPI?.syncLauncherToPortfolio) {
+    toast('✨', '当前为预览模式');
+    return;
+  }
+  const res = await window.electronAPI.syncLauncherToPortfolio();
+  await refreshPortfolioItems();
+  if (res?.success) {
+    if (res.addedCount > 0) {
+      toast('✨', `已同步 ${res.addedCount} 个新项目到「全部项目」`);
+    } else {
+      toast('✓', `启动台项目已全部同步并关联（共 ${res.linkedCount || 0} 个）`);
+    }
+  } else {
+    toast('⚠️', res?.error || '同步失败');
+  }
+}
+
+async function handlePortfolioAdded(info) {
+  await refreshPortfolioItems();
+  if (info?.kind === 'scan') {
+    toast('✨', `已批量导入 ${info.count || 0} 个项目`);
+  } else if (info?.kind === 'sync') {
+    toast('✨', `已同步 ${info.addedCount || 0} 个启动台项目`);
+  } else if (info?.kind === 'app') {
+    toast('✨', `已添加软件 [${info.item?.name || ''}]`);
+  } else if (info?.kind === 'github') {
+    toast('✨', `已收录 GitHub 仓库 [${info.item?.name || ''}]`);
+  } else if (info?.name) {
+    toast('✨', `已同步 [${info.name}]`);
+  }
+}
+
+async function handleStartPortfolioItem(item) {
+  if (!item) return;
+  if (!window.electronAPI?.startPortfolioItem) {
+    item.status = 'running';
+    toast('✨', `已启动 [${item.name}]`);
+    return;
+  }
+  const key = portfolioKey(item);
+  if (key === item.linkedProjectId) return handleStartProject({ id: key });
+  if (!begin(key, { ...item, portfolio: true })) return;
+  const next = new Set(startingPortfolioIds.value);
+  next.add(item.id);
+  startingPortfolioIds.value = next;
+  item.status = 'starting';
+  try {
+    const res = await window.electronAPI.startPortfolioItem(item.id);
+    completeLaunch(key, res);
+  } catch (err) {
+    completeLaunch(key, { error: err.message });
+  } finally {
+    const cleaned = new Set(startingPortfolioIds.value);
+    cleaned.delete(item.id);
+    startingPortfolioIds.value = cleaned;
+    await refreshProjects({ forceGit: true });
+    if (activeSection.value !== 'portfolio') {
+      await refreshPortfolioItems();
+    }
+  }
+}
+
+async function handleStopPortfolioItem(item) {
+  if (!item || stoppingPortfolioIds.value.has(item.id)) return;
+  if (!window.electronAPI?.stopPortfolioItem) {
+    item.status = 'stopped';
+    toast('⏹', `已停止 [${item.name}]`);
+    return;
+  }
+  const next = new Set(stoppingPortfolioIds.value);
+  next.add(item.id);
+  stoppingPortfolioIds.value = next;
+  try {
+    const res = await window.electronAPI.stopPortfolioItem(item.id);
+    if (res?.success === false) {
+      toast('⚠️', `停止失败：${res.error || '未知错误'}`);
+    } else {
+      dismiss(portfolioKey(item));
+      toast('⏹', `已停止 [${item.name}]`);
+    }
+  } finally {
+    const cleaned = new Set(stoppingPortfolioIds.value);
+    cleaned.delete(item.id);
+    stoppingPortfolioIds.value = cleaned;
+    await refreshProjects();
+    if (activeSection.value !== 'portfolio') {
+      await refreshPortfolioItems();
+    }
+  }
+}
+
+async function handleLaunchPortfolioApp(item) {
+  if (!item) return;
+  if (!window.electronAPI?.launchPortfolioApp) {
+    toast('🚀', `正在打开 [${item.name}]`);
+    return;
+  }
+  const key = portfolioKey(item);
+  if (key === item.linkedProjectId) return handleStartProject({ id: key });
+  if (!begin(key, { ...item, portfolio: true })) return;
+  try {
+    completeLaunch(key, await window.electronAPI.launchPortfolioApp(item.id));
+  } catch (err) {
+    completeLaunch(key, { error: err.message });
+  }
+  await refreshPortfolioItems();
+}
+
+async function handleUpdatePortfolioItem({ id, updates }) {
+  const cleanUpdates = JSON.parse(JSON.stringify(updates || {}));
+  if (window.electronAPI?.updatePortfolioItem) {
+    try {
+      const res = await window.electronAPI.updatePortfolioItem(id, cleanUpdates);
+      if (res?.success === false) {
+        toast('❌', res.error || '保存项目信息失败');
+        return;
+      }
+    } catch (err) {
+      toast('❌', `保存项目信息失败：${err.message}`);
+      return;
+    }
+  }
+  const target = portfolioItems.value.find((p) => p.id === id);
+  if (target) Object.assign(target, cleanUpdates, { updatedAt: Date.now() });
+  if (window.electronAPI?.updatePortfolioItem) await refreshPortfolioItems();
+  toast('✨', '项目信息已更新');
+}
+
+async function handleRemovePortfolioItem(id) {
+  const target = portfolioItems.value.find((p) => p.id === id);
+  const name = target?.name || '项目';
+  if (window.electronAPI?.removePortfolioItem) {
+    try {
+      const res = await window.electronAPI.removePortfolioItem(id);
+      if (res?.success === false) {
+        toast('❌', res.error || '移除项目失败');
+        return;
+      }
+    } catch (err) {
+      toast('❌', `移除项目失败：${err.message}`);
+      return;
+    }
+    await refreshPortfolioItems();
+  } else {
+    portfolioItems.value = portfolioItems.value.filter((p) => p.id !== id);
+  }
+  closePortfolioDetail();
+  toast('🗑️', `已从「全部项目」移除 [${name}]`);
+}
+
+async function handleTogglePortfolioPin(item) {
+  const newPinned = !item.pinned;
+  if (window.electronAPI?.updatePortfolioItem) {
+    try {
+      const res = await window.electronAPI.updatePortfolioItem(item.id, { pinned: newPinned });
+      if (res?.success === false) {
+        toast('❌', res.error || '保存置顶状态失败');
+        return;
+      }
+    } catch (err) {
+      toast('❌', `保存置顶状态失败：${err.message}`);
+      return;
+    }
+  }
+  item.pinned = newPinned;
+  toast(newPinned ? '📌' : '📍', newPinned ? `已置顶 [${item.name}]` : `已取消置顶 [${item.name}]`);
+}
+
+function handleOpenInLauncher(linkedProjectId) {
+  const proj = projects.value.find((p) => p.id === linkedProjectId);
+  closePortfolioDetail();
+  activeSection.value = 'launcher';
+  if (currentView.value === 'ports') {
+    currentView.value = lastLauncherView.value || 'launchpad';
+  }
+  if (proj) {
+    openDetail(proj, 'run');
+  }
+}
+
+async function handleAddPortfolioToLauncher(item) {
+  if (!item?.id || !window.electronAPI?.addPortfolioItemToLauncher) return;
+  const res = await window.electronAPI.addPortfolioItemToLauncher(item.id);
+  if (res?.success) {
+    await refreshProjects();
+    if (activeSection.value !== 'portfolio') await refreshPortfolioItems();
+    toast('🚀', res.alreadyLinked ? `[${item.name}] 已在启动台中` : `已将 [${item.name}] 加入启动台`);
+  } else {
+    toast('⚠️', res?.error || '加入启动台失败');
+  }
+}
+
+function openDetail(project, tab = 'run', logService = '') {
+  detailInitialTab.value = tab || 'run';
+  detailLogService.value = logService || '';
+  selectedProjectId.value = project?.id || null;
+}
+
+function closeDetail() {
+  selectedProjectId.value = null;
+  detailInitialTab.value = 'run';
+  detailLogService.value = '';
+}
+
+async function handleStartProject(project, { build = false, launchMode = undefined } = {}) {
   const p = projects.value.find((item) => item.id === project.id);
   if (!p) return;
 
-  p.status = 'starting';
-  if (!orbRunning.value) {
-    startingText.value = '⚡ 正在自愈唤醒 OrbStack 引擎...';
-    toast('⚡', '检测到 OrbStack 未启动，正在静默自愈唤醒中...', 3000);
-  } else {
-    startingText.value = '正在启动容器并探活中...';
-    toast('🚀', `正在启动 [${p.name}] 容器服务...`, 2000);
+  if (!window.electronAPI) {
+    p.status = 'running';
+    toast('✨', `已启动 [${p.name}]`);
+    return;
   }
 
+  if (startingProjectIds.value.has(p.id) || stoppingProjectIds.value.has(p.id)) return;
+  if (!begin(p.id, { ...p }, { build, launchMode })) return;
+  const clearedErrors = { ...projectStartErrors.value };
+  delete clearedErrors[p.id];
+  projectStartErrors.value = clearedErrors;
+
+  const nextStarting = new Set(startingProjectIds.value);
+  nextStarting.add(p.id);
+  startingProjectIds.value = nextStarting;
+  p.status = 'starting';
+
+  const mode = launchMode || p.launchMode || (p.composePath ? 'docker' : 'local');
+  const stageDefault = build
+    ? '正在构建最新镜像并启动...'
+    : (mode === 'local' ? `正在启动 ${p.devCommand || 'Dev 服务'}...` : '正在启动服务...');
+  projectProgressText.value = { ...projectProgressText.value, [p.id]: stageDefault };
+  startingText.value = stageDefault;
+
   try {
-    const result = await window.electronAPI.startProject(p.id, p.composePath, p.frontendUrl);
+    const startOpts = launchMode ? { build, launchMode } : { build };
+    const result = await window.electronAPI.startProject(p.id, p.composePath || '', p.frontendUrl, startOpts);
+    if (!jobs.value[p.id] || result?.canceled) return dismiss(p.id);
+    // A poll may have replaced the row while the service was starting.
+    refreshGeneration++;
+    const current = projects.value.find(item => item.id === p.id) || p;
+    completeLaunch(p.id, result);
     if (result.success) {
-      p.status = 'running';
-      orbRunning.value = true;
-      if (result.autoHealed) {
-        toast('✨', `OrbStack 已自愈！服务就绪，已直达前端网页`);
-      } else {
-        toast('🌐', `服务探活就绪 (${result.durationMs}ms)，已自动进入前端网页`);
+      current.status = 'running';
+      current.waitingForReady = result.ready === false;
+      if (result.detectedUrl) {
+        current.frontendUrl = result.detectedUrl;
       }
+      if (mode === 'docker' || mode === 'hybrid') orbRunning.value = true;
     } else {
-      p.status = 'stopped';
-      toast('❌', `启动失败: ${result.error || '未知错误'}`);
+      current.status = 'stopped';
+      projectStartErrors.value[p.id] = result.error || '未知错误';
     }
   } catch (err) {
     p.status = 'stopped';
-    toast('❌', `启动发生异常: ${err.message}`);
+    completeLaunch(p.id, { error: err.message });
   } finally {
-    await refreshProjects();
-    if (selectedProject.value && selectedProject.value.id === p.id) {
-      selectedProject.value = { ...p };
-    }
+    const cleaned = new Set(startingProjectIds.value);
+    cleaned.delete(p.id);
+    startingProjectIds.value = cleaned;
+    const nextProgress = { ...projectProgressText.value };
+    delete nextProgress[p.id];
+    projectProgressText.value = nextProgress;
+    await refreshProjects({ forceGit: true });
   }
 }
 
-// Stop Project
+function handleRebuildStart(project) {
+  return handleStartProject(project, { build: true });
+}
+
 async function handleStopProject(project) {
   const p = projects.value.find((item) => item.id === project.id);
-  if (!p) return;
-
-  toast('⏳', `正在停止 [${p.name}] 容器...`);
-  await window.electronAPI.stopProject(p.id, p.composePath);
-  p.status = 'stopped';
-  toast('⏹', `[${p.name}] 容器已停止并释放系统资源`);
-  await refreshProjects();
-  if (selectedProject.value && selectedProject.value.id === p.id) {
-    selectedProject.value = { ...p };
+  if (!p || stoppingProjectIds.value.has(p.id)) return;
+  if (!window.electronAPI) {
+    p.status = 'stopped';
+    dismiss(p.id);
+    toast('⏹', `已停止 [${p.name}]`);
+    return;
+  }
+  const nextStopping = new Set(stoppingProjectIds.value);
+  nextStopping.add(p.id);
+  stoppingProjectIds.value = nextStopping;
+  toast('⏳', `正在停止 [${p.name}]...`);
+  try {
+    const res = await window.electronAPI.stopProject(p.id, p.composePath || '');
+    await refreshProjects();
+    if (res && res.success === false) {
+      toast('⚠️', `停止失败：${res.error || '未知错误'}`);
+      return;
+    }
+    dismiss(p.id);
+    toast('⏹', `已停止 [${p.name}]`);
+  } finally {
+    const cleaned = new Set(stoppingProjectIds.value);
+    cleaned.delete(p.id);
+    stoppingProjectIds.value = cleaned;
   }
 }
 
-// Restart Project
 async function handleRestartProject(project) {
   const p = projects.value.find((item) => item.id === project.id);
   if (!p) return;
-
-  p.status = 'starting';
-  startingText.value = '正在重启容器并探活...';
-  toast('🔄', `正在重启 [${p.name}]...`);
-  await window.electronAPI.restartProject(p.id, p.composePath);
-  await refreshProjects();
-  toast('✨', `[${p.name}] 重启成功`);
-  if (selectedProject.value && selectedProject.value.id === p.id) {
-    selectedProject.value = { ...p };
-  }
-}
-
-// Sleep All Projects
-async function handleSleepAll() {
-  const running = projects.value.filter((p) => p.status === 'running');
-  if (running.length === 0) {
-    toast('💤', '当前没有运行中的容器需要休眠');
+  if (!window.electronAPI) {
+    toast('🔄', `已重启 [${p.name}]`);
     return;
   }
-  toast('🌙', '正在一键休眠所有运行容器...');
-  const res = await window.electronAPI.sleepAll();
-  await refreshProjects();
-  toast('✨', `已休眠 ${res.stoppedCount || running.length} 个项目，已释放 OrbStack 内存与 CPU`);
-  if (selectedProject.value) {
-    const updated = projects.value.find((p) => p.id === selectedProject.value.id);
-    if (updated) selectedProject.value = { ...updated };
-  }
-}
 
-// Clean Cache & Prune
-async function handleCleanCache() {
-  toast('🧹', '正在清理未引用镜像与构建缓存...');
+  if (!begin(p.id, { ...p })) return;
+  const nextStarting = new Set(startingProjectIds.value);
+  nextStarting.add(p.id);
+  startingProjectIds.value = nextStarting;
+  p.status = 'starting';
+  projectProgressText.value = { ...projectProgressText.value, [p.id]: '正在重启...' };
+
   try {
-    await window.electronAPI.pruneSystem();
-    toast('✨', 'OrbStack 缓存清理完成，已回收磁盘空间');
+    const res = await window.electronAPI.restartProject(p.id, p.composePath || '');
+    if (res?.stoppedForRestart) {
+      dismiss(p.id);
+      await handleStartProject(p);
+      return;
+    }
+    completeLaunch(p.id, res);
+  } catch (err) {
+    completeLaunch(p.id, { error: err.message });
+  } finally {
+    const cleaned = new Set(startingProjectIds.value);
+    cleaned.delete(p.id);
+    startingProjectIds.value = cleaned;
+    const nextProgress = { ...projectProgressText.value };
+    delete nextProgress[p.id];
+    projectProgressText.value = nextProgress;
     await refreshProjects();
-  } catch (err) {
-    toast('⚠️', '清理失败: ' + err.message);
   }
 }
 
-function handleOpenBrowser(url) {
-  if (window.electronAPI) {
-    window.electronAPI.openUrl(url);
-    toast('🌐', `已在默认浏览器中打开: ${url}`);
+async function handleSleepAll() {
+  if (sleepingAll.value) return;
+  const running = projects.value.filter((p) => p.status === 'running');
+  if (!window.electronAPI && running.length === 0) {
+    toast('⚪', '当前没有运行中的项目');
+    return;
   }
-}
-
-function handleOpenEditor(composePath, editor = undefined) {
-  if (window.electronAPI) {
-    window.electronAPI.openInEditor(composePath, editor);
-    toast('💻', '已在代码编辑器中打开项目目录');
+  if (!window.electronAPI) {
+    running.forEach((p) => {
+      p.status = 'stopped';
+    });
+    toast('✨', `已停止 ${running.length} 个项目`);
+    return;
   }
-}
-
-function handleOpenTerminal(composePath) {
-  if (window.electronAPI) {
-    window.electronAPI.openInTerminal(composePath);
-    toast('⚡', '已在 macOS 终端中打开项目目录');
-  }
-}
-
-function handleShowFinder(composePath) {
-  if (window.electronAPI) {
-    window.electronAPI.showInFinder(composePath);
-    toast('📁', '已在访达中显示项目目录');
-  }
-}
-
-async function handleExecContainerDirect(containerName) {
-  if (!containerName || !window.electronAPI?.execContainer) return;
+  sleepingAll.value = true;
+  toast('⏳', '正在停止全部运行中的服务...');
   try {
-    await window.electronAPI.execContainer(containerName);
-    toast('⚡', `已调起终端并进入容器 [${containerName}]`);
+    const res = await window.electronAPI.sleepAll();
+    await refreshProjects();
+    const { stoppedCount, failedCount } = res;
+    if (failedCount) toast('⚠️', `已停止 ${stoppedCount} 个项目，${failedCount} 个停止失败`);
+    else if (stoppedCount) toast('✨', `已停止 ${stoppedCount} 个项目`);
+    else toast('⚪', '没有确认停止的项目');
   } catch (err) {
-    toast('⚠️', `打开容器终端失败: ${err.message}`);
+    toast('❌', `停止失败：${err.message}`);
+  } finally {
+    sleepingAll.value = false;
+  }
+}
+
+function handleCleanCache() {
+  showSettingsModal.value = false;
+  showPruneModal.value = true;
+}
+
+async function handlePruned() {
+  await refreshProjects({ forceStats: true });
+}
+
+async function handleOpenBrowser(url, project) {
+  if (!url) return;
+  if (window.electronAPI) {
+    const res = await window.electronAPI.openUrl(url);
+    if (res?.success === false) {
+      toast('⚠️', res.error || '无法打开该链接');
+    } else {
+      if (project) {
+        const key = project.key || (project.kind ? portfolioKey(project) : project.id);
+        try { usage.value[key] = await window.electronAPI.recordOpen(key); }
+        catch (err) { toast('⚠️', err.message); }
+      }
+      toast('🌐', `已在浏览器打开：${url}`);
+    }
+  } else {
+    window.open(url, '_blank');
+  }
+}
+
+function handleOpenEditor(targetPath, editor = undefined) {
+  if (window.electronAPI && targetPath) {
+    window.electronAPI.openInEditor(targetPath, editor);
+    toast('✨', '已在代码编辑器中打开目录');
+  }
+}
+
+function handleOpenTerminal(targetPath) {
+  if (window.electronAPI && targetPath) {
+    window.electronAPI.openInTerminal(targetPath);
+    toast('⚡', '已在终端中打开目录');
+  }
+}
+
+function handleShowFinder(targetPath) {
+  if (window.electronAPI && targetPath) {
+    window.electronAPI.showInFinder(targetPath);
   }
 }
 
 async function handleKillConflict(target) {
-  if (window.electronAPI) {
-    const res = await window.electronAPI.killPortProcess(target);
-    if (res && res.success) {
-      toast('✨', res.message || '占用进程已终止，端口已成功释放！');
-      await refreshProjects();
-    } else {
-      toast('⚠️', '释放端口失败: ' + (res?.message || '未知原因'));
-    }
+  if (!window.electronAPI) return;
+  const res = await window.electronAPI.killPortProcess(target);
+  if (res?.success) {
+    toast('✨', res.message || '占用进程已终止，端口已释放');
+    await refreshProjects();
+  } else {
+    toast('⚠️', '释放端口失败：' + (res?.message || '未知原因'));
   }
 }
 
 async function handleCardKillConflict(project) {
   const confs = getProjectConflicts(project);
   if (confs.length === 0) return;
-  const portsStr = confs.map((c) => `:${c.port}`).join(', ');
-  toast('⏳', `正在彻底释放端口 ${portsStr}...`);
   for (const c of confs) {
     await handleKillConflict({ pid: c.pid, port: c.port });
   }
 }
 
 async function handlePortsUpdated() {
-  await loadProjects();
+  await refreshProjects();
+}
+
+async function saveProjectChanges(id, changes) {
+  const updates = JSON.parse(JSON.stringify(changes));
+  try {
+    if (window.electronAPI) {
+      const saved = await window.electronAPI.updateProject(id, updates);
+      if (!saved) throw new Error('项目已不存在');
+    }
+    const target = projects.value.find((p) => p.id === id);
+    if (target) Object.assign(target, updates);
+    return true;
+  } catch (err) {
+    toast('❌', `保存失败：${err.message}`);
+    return false;
+  }
 }
 
 async function handleUpdateUrl({ id, url }) {
-  if (window.electronAPI) {
-    await window.electronAPI.updateProject(id, { frontendUrl: url });
-    const p = projects.value.find((item) => item.id === id);
-    if (p) p.frontendUrl = url;
-    toast('✏️', `前端打开地址已更新为: ${url}`);
-  }
+  if (await saveProjectChanges(id, { frontendUrl: url, frontendUrlSource: 'user' })) toast('✨', `访问地址已更新为 ${url}`);
 }
 
 async function handleUpdateIcon({ id, updates }) {
-  if (window.electronAPI) {
-    const cleanUpdates = JSON.parse(JSON.stringify(updates));
-    await window.electronAPI.updateProject(id, cleanUpdates);
-    const p = projects.value.find((item) => item.id === id);
-    if (p) {
-      Object.assign(p, cleanUpdates);
-    }
-    if (selectedProject.value && selectedProject.value.id === id) {
-      selectedProject.value = { ...selectedProject.value, ...cleanUpdates };
-    }
-    toast('🎨', '项目自定义图标已更新并保存');
-    await refreshProjects();
-  }
+  if (!await saveProjectChanges(id, updates)) return;
+  await refreshProjects();
+  toast('✨', '项目图标已更新');
 }
 
-async function handleUpdateMemo({ id, memo }) {
-  if (window.electronAPI) {
-    await window.electronAPI.updateProject(id, { memo });
-    const p = projects.value.find((item) => item.id === id);
-    if (p) {
-      p.memo = memo;
-    }
-    if (selectedProject.value && selectedProject.value.id === id) {
-      selectedProject.value = { ...selectedProject.value, memo };
-    }
-    toast('📋', '工程便签已成功保存');
-  }
-}
-
-// Project Workspace Tags Update
 async function handleUpdateTags({ id, tags }) {
-  if (!window.electronAPI?.updateProjectTags) return;
+  if (await saveProjectChanges(id, { tags })) toast('✨', '标签已更新');
+}
+
+async function handleUpdateScripts({ id, scripts }) {
+  if (await saveProjectChanges(id, { scripts: scripts || [] })) toast('✨', '快捷脚本已保存');
+}
+
+function handleToggleMode(project) {
+  if (!project || !(project.hasCompose || project.composePath)) return;
+  const cur = project.launchMode || (project.composePath ? 'docker' : 'local');
+  const nextMode = (cur === 'local' || cur === 'hybrid') ? 'docker' : 'local';
+  return handleUpdateConfig({ id: project.id, updates: { launchMode: nextMode } });
+}
+
+async function handleStartInMode(project, targetMode) {
+  const p = projects.value.find((item) => item.id === project?.id);
+  if (!p || !targetMode) return;
+  const prevMode = p.launchMode || (p.composePath ? 'docker' : 'local');
+  if (prevMode !== targetMode) {
+    refreshGeneration++;
+    if (!await saveProjectChanges(p.id, { launchMode: targetMode })) return;
+  }
+  if (p.status === 'running') {
+    return handleRestartProject(p);
+  }
+  return handleStartProject(p, { launchMode: targetMode });
+}
+
+async function handleUpdateConfig({ id, updates }) {
+  const cleanUpdates = JSON.parse(JSON.stringify(updates || {}));
+  refreshGeneration++;
+  const target = projects.value.find((p) => p.id === id);
+  if (!await saveProjectChanges(id, cleanUpdates)) return;
+  await refreshProjects();
+  if ('launchMode' in cleanUpdates) {
+    const suffix = target?.status === 'running' ? '（重启后生效）' : '';
+    const msg = cleanUpdates.launchMode === 'local'
+      ? `已切换为开发模式${suffix}`
+      : (cleanUpdates.launchMode === 'hybrid'
+        ? `已开启容器依赖${suffix}`
+        : `已切换为成品模式${suffix}`);
+    toast('✨', msg);
+  } else if ('name' in cleanUpdates) {
+    toast('✏️', `项目名称已更新为 ${cleanUpdates.name}`);
+  } else if ('description' in cleanUpdates) {
+    toast('✏️', '项目说明已更新');
+  } else if ('devCommand' in cleanUpdates) {
+    toast('✨', '启动命令已保存');
+  } else {
+    toast('✨', '配置已保存');
+  }
+}
+
+async function handleRelocateProject(project) {
+  if (!project || !window.electronAPI?.relocateProject) return;
+  const res = await window.electronAPI.relocateProject(project.key || project.id);
+  if (res?.canceled) return;
+  if (res?.success) {
+    dismiss(project.key || project.id);
+    if (project.portfolio) await refreshPortfolioItems();
+    toast('✨', `已重新定位 [${res.project?.name || project.name}]`);
+    await refreshProjects({ forceGit: true });
+  } else {
+    toast('⚠️', res?.error || '重新定位失败');
+  }
+}
+
+function handleCardDragStart(id) {
+  draggingProjectId.value = id;
+}
+
+async function handleCardDragDrop(targetId) {
+  const sourceId = draggingProjectId.value;
+  draggingProjectId.value = null;
+  if (!sourceId || !targetId || sourceId === targetId) return;
+
+  const list = [...projects.value];
+  const fromIdx = list.findIndex((p) => p.id === sourceId);
+  const toIdx = list.findIndex((p) => p.id === targetId);
+  if (fromIdx === -1 || toIdx === -1) return;
+
+  const [moved] = list.splice(fromIdx, 1);
+  list.splice(toIdx, 0, moved);
   try {
-    await window.electronAPI.updateProjectTags(id, tags);
-    const target = projects.value.find((p) => p.id === id);
-    if (target) {
-      target.tags = tags;
-    }
-    if (selectedProject.value && selectedProject.value.id === id) {
-      selectedProject.value = { ...selectedProject.value, tags };
-    }
-    toast('🏷️', '项目分类标签已更新并保存');
+    await window.electronAPI?.reorderProjects(list.map((p) => p.id));
+    projects.value = list;
   } catch (err) {
-    toast('❌', `更新标签失败: ${err.message}`);
+    toast('❌', `排序保存失败：${err.message}`);
   }
 }
 
-// Batch Mode Actions
-function toggleBatchMode() {
-  isBatchMode.value = !isBatchMode.value;
-  if (!isBatchMode.value) {
-    selectedProjectIds.value = new Set();
-  } else {
-    toast('⚡', '已开启多选批量模式，可点选项目批量启动或停止');
+function handleCommandExecute(action) {
+  if (!action?.type) return;
+  switch (action.type) {
+    case 'activate':
+      return activateProject(action.project);
+    case 'details':
+      return showDetails(action.project);
+    case 'open-browser':
+      if (action.project?.frontendUrl) handleOpenBrowser(action.project.frontendUrl);
+      break;
+    case 'start-project':
+      if (action.project) handleStartProject(action.project);
+      break;
+    case 'rebuild-start':
+      if (action.project) handleRebuildStart(action.project);
+      break;
+    case 'stop-project':
+      if (action.project) stopItem(action.project);
+      break;
+    case 'restart-project':
+      if (action.project) handleRestartProject(action.project);
+      break;
+    case 'open-detail':
+      if (action.project) openDetail(action.project, 'run');
+      break;
+    case 'open-logs':
+      if (action.project) showLogsFor(action.project);
+      break;
+    case 'open-editor':
+      if (action.project) handleOpenEditor(action.project.projectDir || action.project.composePath);
+      break;
+    case 'open-terminal':
+      if (action.project) handleOpenTerminal(action.project.projectDir || action.project.composePath);
+      break;
+    case 'sleep-all':
+      handleSleepAll();
+      break;
+    case 'open-prune':
+      showPruneModal.value = true;
+      break;
+    case 'open-sync':
+      showSyncModal.value = true;
+      break;
+    case 'open-ports':
+      openPortsView();
+      break;
+    case 'switch-portfolio':
+      activeSection.value = 'portfolio';
+      break;
+    case 'switch-launcher':
+      activeSection.value = 'launcher';
+      if (currentView.value === 'ports') {
+        currentView.value = lastLauncherView.value || 'launchpad';
+      }
+      break;
+    case 'sync-launcher-portfolio':
+      activeSection.value = 'portfolio';
+      handleSyncLauncherToPortfolio();
+      break;
+    case 'launch-portfolio-app':
+      if (action.item) handleLaunchPortfolioApp(action.item);
+      break;
+    case 'open-portfolio-url':
+      if (action.url) handleOpenBrowser(action.url);
+      break;
+    case 'start-portfolio-item':
+      if (action.item) handleStartPortfolioItem(action.item);
+      break;
+    case 'toggle-theme':
+      toggleTheme();
+      break;
+    case 'open-settings':
+      showSettingsModal.value = true;
+      break;
   }
-}
-
-function toggleSelectProject(id) {
-  const next = new Set(selectedProjectIds.value);
-  if (next.has(id)) {
-    next.delete(id);
-  } else {
-    next.add(id);
-  }
-  selectedProjectIds.value = next;
-}
-
-function toggleSelectAll() {
-  if (selectedProjectIds.value.size === displayedProjects.value.length) {
-    selectedProjectIds.value = new Set();
-  } else {
-    selectedProjectIds.value = new Set(displayedProjects.value.map((p) => p.id));
-  }
-}
-
-async function handleBatchStart() {
-  const targetList = projects.value.filter((p) => selectedProjectIds.value.has(p.id));
-  if (targetList.length === 0) return;
-  toast('🚀', `正在批量启动 ${targetList.length} 个项目...`);
-  const results = await Promise.allSettled(targetList.map((p) => handleStartProject(p)));
-  const count = results.filter((r) => r.status === 'fulfilled').length;
-  toast('✨', `批量启动已执行完毕，共拉起 ${count}/${targetList.length} 个项目`);
-  isBatchMode.value = false;
-  selectedProjectIds.value = new Set();
-  await refreshProjects();
-}
-
-async function handleBatchStop() {
-  const targetList = projects.value.filter((p) => selectedProjectIds.value.has(p.id));
-  if (targetList.length === 0) return;
-  toast('⏹', `正在批量停止 ${targetList.length} 个项目...`);
-  const results = await Promise.allSettled(targetList.map((p) => handleStopProject(p)));
-  const count = results.filter((r) => r.status === 'fulfilled').length;
-  toast('✨', `批量停止已执行完毕，已休眠 ${count}/${targetList.length} 个项目`);
-  isBatchMode.value = false;
-  selectedProjectIds.value = new Set();
-  await refreshProjects();
 }
 
 async function handleExportWorkspace() {
-  if (window.electronAPI?.exportWorkspace) {
-    const res = await window.electronAPI.exportWorkspace();
-    if (res && res.success) {
-      toast('📦', '工作台配置已成功导出备份！');
-    } else if (res && res.error) {
-      toast('⚠️', '导出配置失败: ' + res.error);
-    }
-  }
+  if (!window.electronAPI?.exportWorkspace) return;
+  const res = await window.electronAPI.exportWorkspace();
+  if (res?.success) toast('📋', '工作台配置已导出');
+  else if (res?.error) toast('⚠️', '导出失败：' + res.error);
 }
 
 async function handleImportWorkspace() {
-  if (window.electronAPI?.importWorkspace) {
-    const res = await window.electronAPI.importWorkspace();
-    if (res && res.success) {
-      toast('✨', `成功导入并同步了 ${res.count} 个工程配置！`);
-      await refreshProjects();
-    } else if (res && res.error) {
-      toast('⚠️', '导入配置失败: ' + res.error);
-    }
+  if (!window.electronAPI?.importWorkspace) return;
+  const res = await window.electronAPI.importWorkspace();
+  if (res?.success) {
+    const pfText = res.portfolioCount > 0 ? `及 ${res.portfolioCount} 个全部项目` : '';
+    toast('✨', `已导入 ${res.count} 个项目配置${pfText}`);
+    await refreshProjects();
+    if (activeSection.value !== 'portfolio') await refreshPortfolioItems();
+  } else if (res?.error) {
+    toast('⚠️', '导入失败：' + res.error);
   }
 }
 
-
 async function handleProjectImported(project) {
   await refreshProjects();
+  showSyncModal.value = false;
   if (project) {
-    toast('✨', `成功将 [${project.name}] 添加到工作台！`);
+    toast('✨', `已添加 [${project.name}]`);
     const added = projects.value.find((p) => p.id === project.id || p.composePath === project.composePath);
-    if (added) {
-      selectedProject.value = added;
-    }
-    showSyncModal.value = false;
+    if (added) openDetail(added, 'run');
   } else {
-    toast('✨', '已将所有未添加的已部署项目加入工作台！');
-    showSyncModal.value = false;
+    toast('✨', '已添加全部未导入项目');
   }
 }
 
 async function handleFinderImport() {
-  if (window.electronAPI) {
-    const res = await window.electronAPI.importProject();
-    if (!res || res.canceled) return;
-    if (res.error) {
-      toast('⚠️', res.error, 3000);
-      return;
-    }
-    toast('✨', `成功导入本地 Compose 项目 [${res.project.name}]！`);
-    await refreshProjects();
-    const added = projects.value.find((p) => p.id === res.project.id);
-    if (added) {
-      selectedProject.value = added;
-      showSyncModal.value = false;
-    }
+  if (!window.electronAPI) return;
+  const res = await window.electronAPI.importProject();
+  if (!res || res.canceled) return;
+  if (res.error) {
+    toast('⚠️', res.error, 3000);
+    return;
+  }
+  toast('✨', `已导入 [${res.project.name}]`);
+  await refreshProjects({ forceGit: true });
+  const added = projects.value.find((p) => p.id === res.project.id);
+  if (added) {
+    showSyncModal.value = false;
+    openDetail(added, 'run');
   }
 }
 
-// Global Drag & Drop Compose Project Import
+// External Drag & Drop Project Import (strictly isolated from internal row reorder)
 const isDragging = ref(false);
 let dragCounter = 0;
 
+function isExternalFileDrag(e) {
+  if (draggingProjectId.value) return false;
+  return Array.from(e.dataTransfer?.types || []).includes('Files');
+}
+
 function handleDragEnter(e) {
+  if (!isExternalFileDrag(e)) return;
   e.preventDefault();
   dragCounter++;
   isDragging.value = true;
 }
 
 function handleDragOver(e) {
+  if (!isExternalFileDrag(e)) return;
   e.preventDefault();
   isDragging.value = true;
 }
 
 function handleDragLeave(e) {
+  if (!isDragging.value) return;
   e.preventDefault();
   dragCounter--;
   if (dragCounter <= 0) {
@@ -975,6 +2199,12 @@ function handleDragLeave(e) {
 }
 
 async function handleDrop(e) {
+  if (!isExternalFileDrag(e)) {
+    isDragging.value = false;
+    dragCounter = 0;
+    draggingProjectId.value = null;
+    return;
+  }
   e.preventDefault();
   isDragging.value = false;
   dragCounter = 0;
@@ -983,125 +2213,213 @@ async function handleDrop(e) {
   if (!files || files.length === 0) return;
 
   const item = files[0];
-  const droppedPath = item.path;
-  if (!droppedPath) return;
+  const droppedPath = window.electronAPI?.getPathForFile
+    ? window.electronAPI.getPathForFile(item)
+    : item.path;
+  if (!droppedPath || !window.electronAPI?.importProjectPath) return;
 
-  if (window.electronAPI?.importProjectPath) {
-    try {
-      const res = await window.electronAPI.importProjectPath(droppedPath);
-      if (res && res.success) {
-        toast('🎉', `成功导入项目 [${res.project.name}]！`);
-        await refreshProjects();
-        const added = projects.value.find((p) => p.id === res.project.id);
-        if (added) {
-          selectedProject.value = added;
+  try {
+    if (activeSection.value === 'portfolio' && window.electronAPI?.addPortfolioItem) {
+      if (droppedPath.replace(/\/+$/, '').toLowerCase().endsWith('.app') && window.electronAPI.inspectMacAppPath) {
+        const appInfo = await window.electronAPI.inspectMacAppPath(droppedPath);
+        if (appInfo?.error) {
+          toast('⚠️', appInfo.error);
+          return;
         }
-      } else {
-        toast('⚠️', `导入失败: ${res?.error || '无法识别该项目目录'}`);
+        const addRes = await window.electronAPI.addPortfolioItem({
+          kind: 'app',
+          name: appInfo.name,
+          appPath: appInfo.appPath,
+          customIcon: appInfo.iconDataUrl || null,
+          tech: 'macOS App',
+          description: appInfo.appPath
+        });
+        await refreshPortfolioItems();
+        if (addRes?.success) {
+          toast('✨', `已添加软件 [${addRes.item?.name || appInfo.name}]`);
+        }
+        return;
       }
-    } catch (err) {
-      toast('⚠️', `导入异常: ${err.message}`);
+
+      if (window.electronAPI.inspectPortfolioDirectory) {
+        const info = await window.electronAPI.inspectPortfolioDirectory(droppedPath);
+        if (info?.error) {
+          toast('⚠️', info.error);
+          return;
+        }
+        const isApp = Boolean(info.desktopInfo?.isApp);
+        const kind = isApp
+          ? 'app'
+          : (info.detected?.hasCompose || info.detected?.hasDevConfig ? 'service' : (info.githubUrl ? 'github' : 'service'));
+        const addRes = await window.electronAPI.addPortfolioItem({
+          kind,
+          name: info.name,
+          projectDir: info.dirPath,
+          composePath: info.detected?.composePath || '',
+          devCommand: kind === 'service' ? (info.detected?.devCommand || '') : '',
+          appPath: info.desktopInfo?.appPath || '',
+          launchCommand: kind === 'app' ? (info.desktopInfo?.launchCommand || info.detected?.devCommand || '') : '',
+          githubUrl: info.githubUrl || '',
+          tech: info.desktopInfo?.tech || info.detected?.tech || 'Docker',
+          frontendPort: kind === 'service' ? (info.detected?.frontendPort || null) : null,
+          frontendUrl: kind === 'service' ? (info.detected?.defaultUrl || '') : ''
+        });
+        await refreshPortfolioItems();
+        if (addRes?.success) {
+          toast('✨', `已收录到全部项目 [${addRes.item?.name || info.name}]`);
+        }
+        return;
+      }
     }
+
+    const res = await window.electronAPI.importProjectPath(droppedPath);
+    if (res?.success) {
+      toast('✨', `成功导入 [${res.project.name}]`);
+      await refreshProjects({ forceGit: true });
+      const added = projects.value.find((p) => p.id === res.project.id);
+      if (added) openDetail(added, 'run');
+    } else {
+      toast('⚠️', `导入失败：${res?.error || '无法识别项目目录'}`);
+    }
+  } catch (err) {
+    toast('⚠️', `导入异常：${err.message}`);
   }
 }
 
 async function handleRemoveProject(id) {
+  const p = projects.value.find((item) => item.id === id);
+  const name = p?.name || '项目';
   if (window.electronAPI) {
-    const p = projects.value.find((item) => item.id === id);
-    const name = p?.name || '项目';
-    await window.electronAPI.removeProject(id);
-    selectedProject.value = null;
+    try {
+      await window.electronAPI.removeProject(id);
+    } catch (err) {
+      toast('❌', `移除失败：${err.message}`);
+      return;
+    }
     await refreshProjects();
-    toast('🗑️', `已将 [${name}] 从工作台网格移除`);
+  } else {
+    projects.value = projects.value.filter((item) => item.id !== id);
   }
+  closeDetail();
+  toast('🗑️', `已从工作台移除 [${name}]`);
 }
 
 async function handleTogglePin(project) {
-  if (!window.electronAPI) return;
   const newPinned = !project.pinned;
-  await window.electronAPI.updateProject(project.id, { pinned: newPinned });
-  project.pinned = newPinned;
-  toast(newPinned ? '📌' : '📍', newPinned ? `已置顶项目 [${project.name}] 到最前排` : `已取消置顶 [${project.name}]`);
+  if (!await saveProjectChanges(project.id, { pinned: newPinned })) return;
+  toast(newPinned ? '📌' : '📍', newPinned ? `已置顶 [${project.name}]` : `已取消置顶 [${project.name}]`);
 }
 
-function handleKeyDown(e) {
-  // If user is actively typing in search or an input box, let standard typing proceed
-  if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
-    if (e.key === 'Escape') {
-      document.activeElement?.blur();
-    }
-    return;
-  }
-
-  if (e.key === 'Escape') {
-    if (contextMenu.value.visible) {
-      closeContextMenu();
-    } else if (showSettingsModal.value) {
-      showSettingsModal.value = false;
-    } else if (showSyncModal.value) {
-      showSyncModal.value = false;
-    } else if (selectedProject.value) {
-      selectedProject.value = null;
-    }
-  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
-    e.preventDefault();
-    headerRef.value?.focusSearch();
-  } else if (!selectedProject.value && !showSyncModal.value) {
-    const total = displayedProjects.value.length;
-    if (total === 0) return;
-
-    const cols = currentView.value === 'bento' ? 2 : 4;
-    if (e.key === 'ArrowRight') {
-      e.preventDefault();
-      focusedIndex.value = (focusedIndex.value + 1) % total;
-    } else if (e.key === 'ArrowLeft') {
-      e.preventDefault();
-      focusedIndex.value = (focusedIndex.value - 1 + total) % total;
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      if (focusedIndex.value + cols < total) {
-        focusedIndex.value += cols;
-      }
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (focusedIndex.value - cols >= 0) {
-        focusedIndex.value -= cols;
-      }
-    } else if (e.key === ' ' || e.code === 'Space') {
-      e.preventDefault();
-      const target = displayedProjects.value[focusedIndex.value];
-      if (target) {
-        openDetail(target);
-      }
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      const target = displayedProjects.value[focusedIndex.value];
-      if (target) {
-        if (target.status === 'running') {
-          handleOpenBrowser(target.frontendUrl);
-        } else {
-          handleStartProject(target);
-        }
-      }
+watch(
+  () => displayedProjects.value.length,
+  (len) => {
+    if (len === 0) {
+      focusedIndex.value = 0;
+    } else if (focusedIndex.value >= len) {
+      focusedIndex.value = len - 1;
     }
   }
-}
+);
+
+watch(allUniqueTags, () => {
+  if (activeFilter.value.startsWith('tag:')) {
+    const targetTag = activeFilter.value.slice(4);
+    if (!allUniqueTags.value.includes(targetTag)) {
+      activeFilter.value = 'all';
+    }
+  }
+});
+
+const { handleKeyDown } = useKeyboardNav({
+  contextMenu,
+  closeContextMenu,
+  closeDetail,
+  portfolioContextMenu,
+  closePortfolioContextMenu,
+  closePortfolioDetail,
+  showSettingsModal,
+  showSyncModal,
+  showAddPortfolioModal,
+  showCommandPalette,
+  showPruneModal,
+  selectedProject,
+  selectedProjectId,
+  selectedPortfolio: selectedPortfolioItem,
+  selectedPortfolioId,
+  activeSection,
+  headerRef,
+  displayedProjects,
+  launcherWidth: () => window.innerWidth - 176,
+  currentView,
+  previousView: lastLauncherView,
+  focusedIndex,
+  openDetail,
+  activateProject,
+  handleOpenBrowser,
+  handleStartProject
+});
 
 async function onWindowFocus() {
-  await checkOrb();
-  await refreshProjects();
+  if (!window.electronAPI) return;
+  await checkOrb(true);
+  await refreshProjects({ forceGit: true, forceStats: true });
 }
 
 let pollTimer = null;
 let unsubRefreshed = null;
+let unsubOpenLogs = null;
+let unsubProgress = null;
+
+watch(focusedIndex, () => nextTick(() => document.querySelector('[data-focused="true"]')?.scrollIntoView({ block: 'nearest' })));
+
+function handleGlobalKeyDown(e) {
+  if (envItem.value) {
+    if (e.key === 'Escape') envItem.value = null;
+    return;
+  }
+  if (logItem.value) {
+    if (e.key === 'Escape') logItem.value = null;
+    return;
+  }
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    const tag = e.target?.tagName;
+    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !e.target?.isContentEditable) {
+      keyboardNavActive.value = true;
+    }
+  } else if (e.key === 'Escape') {
+    keyboardNavActive.value = false;
+  }
+  handleKeyDown(e);
+}
+
+function handleGlobalPointerDown() {
+  if (keyboardNavActive.value) {
+    keyboardNavActive.value = false;
+  }
+}
 
 onMounted(async () => {
   initTheme();
-  await checkOrb();
-  await refreshProjects();
+  if (window.electronAPI?.onProjectProgress) {
+    unsubProgress = window.electronAPI.onProjectProgress((payload) => {
+      const targetId = payload?.projectId || payload?.id;
+      if (!targetId || !payload?.message || payload.stage === 'done' || payload.stage === 'error') return;
+      progress(targetId, payload.message);
+      projectProgressText.value = { ...projectProgressText.value, [targetId]: payload.message };
+      if (selectedProjectId.value === targetId) {
+        startingText.value = payload.message;
+      }
+    });
+  }
 
-  window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('click', closeContextMenu);
+  window.addEventListener('keydown', handleGlobalKeyDown);
+  window.addEventListener('pointerdown', handleGlobalPointerDown);
+  window.addEventListener('click', closeAllContextMenus);
+
+  if (window.electronAPI?.getUsage) usage.value = await window.electronAPI.getUsage().catch(() => ({}));
+  await Promise.all([checkOrb(true), refreshProjects({ forceGit: true, forceStats: true })]);
+  if (activeSection.value !== 'portfolio') await refreshPortfolioItems();
+
   window.addEventListener('focus', onWindowFocus);
 
   if (window.electronAPI?.getSettings) {
@@ -1112,8 +2430,15 @@ onMounted(async () => {
           themeMode.value = s.themeMode;
           applyTheme(computeIsDark(s.themeMode));
         }
+        if (s.defaultSection === 'portfolio' || s.defaultSection === 'launcher') {
+          activeSection.value = s.defaultSection;
+        }
         if (s.defaultView) {
-          currentView.value = s.defaultView;
+          const normalized = s.defaultView === 'bento' ? 'launchpad' : s.defaultView;
+          currentView.value = normalized;
+          if (normalized !== 'ports') {
+            lastLauncherView.value = normalized;
+          }
         }
         if (s.pollInterval) {
           currentPollInterval.value = s.pollInterval;
@@ -1123,18 +2448,32 @@ onMounted(async () => {
   }
 
   if (window.electronAPI?.onProjectsRefreshed) {
-    unsubRefreshed = window.electronAPI.onProjectsRefreshed(() => {
+    unsubRefreshed = window.electronAPI.onProjectsRefreshed(async () => {
+      usage.value = await window.electronAPI.getUsage();
       refreshProjects();
     });
   }
 
-  // Background adaptive sync (dynamic poll interval, 2s when any project is starting)
+  if (window.electronAPI?.onOpenProjectLogs) {
+    unsubOpenLogs = window.electronAPI.onOpenProjectLogs((payload) => {
+      const target = projects.value.find(
+        (p) => p.id === payload?.projectId || (payload?.composePath && p.composePath === payload.composePath)
+      );
+      if (target) {
+        activeSection.value = 'launcher';
+        if (currentView.value === 'ports') currentView.value = lastLauncherView.value || 'launchpad';
+        openDetail(target, 'logs', payload?.serviceName || '');
+      }
+    });
+  }
+
   function scheduleNextPoll() {
     if (pollTimer) clearTimeout(pollTimer);
-    const hasStarting = projects.value.some((p) => p.status === 'starting');
+    if (!window.electronAPI) return;
+    const hasStarting = projects.value.some((p) => p.status === 'starting') || startingPortfolioIds.value.size > 0;
     const delay = hasStarting ? 2000 : (currentPollInterval.value || 5000);
     pollTimer = setTimeout(async () => {
-      if (document.visibilityState === 'visible') {
+      if (document.visibilityState === 'visible' || Object.values(jobs.value).some(job => job.state === 'waiting')) {
         await refreshProjects();
       }
       scheduleNextPoll();
@@ -1144,10 +2483,22 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener('keydown', handleKeyDown);
-  window.removeEventListener('click', closeContextMenu);
+  window.removeEventListener('keydown', handleGlobalKeyDown);
+  window.removeEventListener('pointerdown', handleGlobalPointerDown);
+  window.removeEventListener('click', closeAllContextMenus);
   window.removeEventListener('focus', onWindowFocus);
   if (pollTimer) clearTimeout(pollTimer);
   if (unsubRefreshed) unsubRefreshed();
+  if (unsubOpenLogs) unsubOpenLogs();
+  if (unsubProgress) unsubProgress();
 });
 </script>
+
+<style scoped>
+.workspace-nav-button {
+  @apply flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium cursor-pointer text-zinc-700 dark:text-zinc-300 hover:bg-black/5 dark:hover:bg-white/5;
+}
+.workspace-nav-button[aria-current="page"] {
+  @apply bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 font-semibold;
+}
+</style>

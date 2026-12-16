@@ -35,7 +35,7 @@ function probeTcp(port, host = '127.0.0.1', timeout = 1000) {
 /**
  * Checks if HTTP/HTTPS responds (status code < 500)
  */
-function probeHttp(targetUrl, timeout = 1500) {
+function probeHttp(targetUrl, timeout = 1500, strict = false) {
   return new Promise((resolve) => {
     try {
       const url = new URL(targetUrl);
@@ -43,16 +43,18 @@ function probeHttp(targetUrl, timeout = 1500) {
       const client = isHttps ? https : http;
       const req = client.request(
         {
-          hostname: url.hostname,
+          hostname: url.hostname.replace(/^\[|\]$/g, ''),
           port: url.port || (isHttps ? 443 : 80),
-          path: url.pathname || '/',
+          path: url.pathname + url.search,
           method: 'GET',
+          signal: AbortSignal.timeout(timeout),
           timeout,
           rejectUnauthorized: false
         },
         (res) => {
+          res.resume();
           // Any response < 500 means server is awake and responding
-          resolve(res.statusCode < 500);
+          resolve(strict ? res.statusCode >= 200 && res.statusCode < 300 : res.statusCode < 500);
         }
       );
 
@@ -87,7 +89,7 @@ export async function waitForReady(targetUrl, timeoutMs = 25000, intervalMs = 50
   try {
     const parsed = new URL(targetUrl);
     port = parseInt(parsed.port, 10) || 80;
-    host = parsed.hostname || '127.0.0.1';
+    host = (parsed.hostname || '127.0.0.1').replace(/^\[|\]$/g, '');
     if (host === 'localhost') host = '127.0.0.1';
   } catch {
     // default
@@ -124,12 +126,14 @@ export async function pingRoute(targetUrl, timeoutMs = 3000) {
   let port = 80;
   let host = '127.0.0.1';
   let isHttps = false;
+  let route = '/';
 
   try {
     const parsed = new URL(targetUrl);
     isHttps = parsed.protocol === 'https:';
+    route = parsed.pathname + parsed.search;
     port = parseInt(parsed.port, 10) || (isHttps ? 443 : 80);
-    host = parsed.hostname || '127.0.0.1';
+    host = (parsed.hostname || '127.0.0.1').replace(/^\[|\]$/g, '');
     if (host === 'localhost') host = '127.0.0.1';
   } catch {
     return { ok: false, statusCode: null, statusText: 'Invalid URL', latencyMs: 0, error: '无效的目标地址' };
@@ -150,12 +154,13 @@ export async function pingRoute(targetUrl, timeoutMs = 3000) {
       {
         hostname: host,
         port,
-        path: '/',
+        path: route,
         method: 'GET',
         timeout: timeoutMs,
         rejectUnauthorized: false
       },
       (res) => {
+        res.resume();
         const latencyMs = Math.max(1, Date.now() - start);
         finish({
           ok: res.statusCode < 500,
@@ -204,3 +209,9 @@ export async function pingRoute(targetUrl, timeoutMs = 3000) {
   });
 }
 
+
+export function probeLocalReadiness(url, timeout, { strict = false, tcp = false } = {}) {
+  if (!tcp) return probeHttp(url, timeout, strict);
+  const target = new URL(url);
+  return probeTcp(Number(target.port) || (target.protocol === 'https:' ? 443 : 80), target.hostname.replace(/^\[|\]$/g, ''), timeout);
+}

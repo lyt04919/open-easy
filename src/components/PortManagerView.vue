@@ -1,47 +1,42 @@
 <template>
   <div class="w-full flex flex-col space-y-3.5 pb-12 select-none">
     <!-- 1. Compact Header & Control Bar -->
-    <div class="glass-card rounded-2xl px-4 py-3.5 border border-white/60 dark:border-white/10 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div class="launcher-surface rounded-2xl px-4 py-3.5 shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
       <!-- Left: Title & Live Status -->
       <div class="flex items-center space-x-3">
         <div class="w-9 h-9 rounded-xl bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 flex items-center justify-center shadow-xs shrink-0">
-          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 22v-5" />
-            <path d="M9 8V2" />
-            <path d="M15 2v6" />
-            <path d="M18 8v5a6 6 0 0 1-12 0V8c0-1.1.9-2 2-2h8a2 2 0 0 1 2 2z" />
-          </svg>
+          <Plug class="w-4 h-4" />
         </div>
         <div>
-          <div class="flex items-center space-x-2">
+          <div class="flex items-center flex-wrap gap-2">
             <h2 class="text-sm font-bold text-zinc-900 dark:text-zinc-100 tracking-tight">本机端口管理</h2>
-            <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700">
+            <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700">
               {{ devCount }} 个开发服务 · 共 {{ portsList.length }} 端口
             </span>
             <button
               v-if="conflictCount > 0"
               @click="handleKillAllConflicts"
-              class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-2xs flex items-center space-x-1 cursor-pointer transition-colors"
+              class="oil-btn px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500 hover:bg-amber-600 text-white shadow-2xs flex items-center space-x-1.5 cursor-pointer"
               title="一键释放所有阻塞项目的冲突端口"
             >
-              <span class="w-1.5 h-1.5 rounded-full bg-white animate-pulse"></span>
+              <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
               <span>{{ conflictCount }} 个冲突 · 点击全部释放</span>
             </button>
           </div>
-          <p class="text-[11px] text-zinc-500 dark:text-zinc-400 mt-0.5">
+          <p class="text-[11px] text-zinc-600 dark:text-zinc-400 mt-0.5">
             自动过滤系统噪音进程，点击端口号可快速复制地址，点击行可展开完整启动命令
           </p>
         </div>
       </div>
 
-      <!-- Right: Segmented Category Tabs + Search + Refresh -->
+      <!-- Right: Segmented Category Tabs + Refresh -->
       <div class="flex flex-wrap items-center gap-2">
         <!-- Segmented Tabs -->
         <div class="flex items-center space-x-0.5 p-1 bg-zinc-100/90 dark:bg-zinc-800/90 rounded-xl text-xs border border-zinc-200/60 dark:border-zinc-700/60">
           <button
             @click="activeCategory = 'dev'"
             :class="activeCategory === 'dev' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-2xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="px-2.5 py-1 rounded-lg transition-all text-[11px] cursor-pointer"
+            class="px-2.5 py-1 rounded-lg oil-btn text-[11px] cursor-pointer"
           >
             开发与项目 ({{ devCount }})
           </button>
@@ -49,16 +44,16 @@
           <button
             @click="activeCategory = 'conflict'"
             :class="activeCategory === 'conflict' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-2xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="px-2.5 py-1 rounded-lg transition-all flex items-center space-x-1.5 text-[11px] cursor-pointer"
+            class="px-2.5 py-1 rounded-lg oil-btn flex items-center space-x-1.5 text-[11px] cursor-pointer"
           >
-            <span v-if="conflictCount > 0" class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+            <span v-if="conflictCount > 0" class="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
             <span>冲突 ({{ conflictCount }})</span>
           </button>
 
           <button
             @click="activeCategory = 'system'"
             :class="activeCategory === 'system' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-2xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="px-2.5 py-1 rounded-lg transition-all text-[11px] cursor-pointer"
+            class="px-2.5 py-1 rounded-lg oil-btn text-[11px] cursor-pointer"
           >
             系统与应用 ({{ systemGroupCount }})
           </button>
@@ -66,31 +61,9 @@
           <button
             @click="activeCategory = 'all'"
             :class="activeCategory === 'all' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-2xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="px-2.5 py-1 rounded-lg transition-all text-[11px] cursor-pointer"
+            class="px-2.5 py-1 rounded-lg oil-btn text-[11px] cursor-pointer"
           >
             全部 ({{ portsList.length }})
-          </button>
-        </div>
-
-        <!-- Search Input -->
-        <div class="relative w-48">
-          <svg class="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400 w-3.5 h-3.5 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="11" cy="11" r="8" />
-            <line x1="21" y1="21" x2="16.65" y2="16.65" />
-          </svg>
-          <input
-            :value="searchQuery"
-            @input="$emit('update:searchQuery', $event.target.value)"
-            type="text"
-            placeholder="查端口号、服务、路径..."
-            class="w-full bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl pl-8 pr-6 py-1 text-xs text-zinc-800 dark:text-zinc-200 placeholder-zinc-400 focus:outline-none focus:border-zinc-400 dark:focus:border-zinc-500 transition-all font-mono"
-          />
-          <button
-            v-if="searchQuery"
-            @click="$emit('update:searchQuery', '')"
-            class="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-[10px] cursor-pointer"
-          >
-            ✕
           </button>
         </div>
 
@@ -98,41 +71,32 @@
         <button
           @click="loadPorts"
           :disabled="loading"
-          class="px-2.5 py-1 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 flex items-center space-x-1 text-xs transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-700 font-medium active:scale-95"
+          class="oil-btn px-2.5 py-1.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 flex items-center space-x-1 text-xs cursor-pointer border border-zinc-200/80 dark:border-zinc-700 font-medium"
           title="重新扫描本机监听端口"
         >
-          <svg class="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300 transition-transform" :class="loading ? 'animate-spin' : ''" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-            <path d="M3 3v5h5" />
-            <path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" />
-            <path d="M16 21h5v-5" />
-          </svg>
+          <RefreshCw class="w-3.5 h-3.5 text-zinc-600 dark:text-zinc-300" :class="loading ? 'animate-spin' : ''" />
           <span class="text-[11px]">{{ loading ? '扫描中' : '刷新' }}</span>
         </button>
       </div>
     </div>
 
+    <div v-if="conflictCount && activeCategory !== 'conflict'" class="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+      <span>{{ conflictSummary }}</span>
+      <button @click="activeCategory = 'conflict'" class="shrink-0 rounded-lg px-2 py-1 font-semibold cursor-pointer hover:bg-black/5 dark:hover:bg-white/10">查看冲突</button>
+    </div>
+
     <!-- 2. High-Density Native Table List -->
-    <div class="glass-card rounded-2xl border border-zinc-200/80 dark:border-zinc-800/90 shadow-xs overflow-hidden">
+    <div class="launcher-surface rounded-2xl shadow-xs overflow-hidden">
       <!-- Loading State -->
-      <div v-if="loading && portsList.length === 0" class="py-20 flex flex-col items-center justify-center text-zinc-400 space-y-2.5">
-        <svg class="animate-spin h-6 w-6 text-zinc-600 dark:text-zinc-300" viewBox="0 0 24 24" fill="none">
-          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-        </svg>
+      <div v-if="loading && portsList.length === 0" class="py-20 flex flex-col items-center justify-center text-zinc-500 dark:text-zinc-400 space-y-2.5">
+        <Loader2 class="animate-spin h-6 w-6 text-zinc-600 dark:text-zinc-300" />
         <span class="text-xs font-medium">正在扫描本机 LISTEN 端口并解析服务归属...</span>
       </div>
 
       <!-- Empty State -->
-      <div v-else-if="displayedRows.length === 0" class="py-16 px-6 flex flex-col items-center justify-center text-zinc-400 text-xs text-center space-y-2">
-        <svg v-if="activeCategory === 'conflict'" class="w-7 h-7 text-emerald-500 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-          <polyline points="22 4 12 14.01 9 11.01" />
-        </svg>
-        <svg v-else class="w-7 h-7 text-zinc-400 dark:text-zinc-500 mb-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8" />
-          <line x1="21" y1="21" x2="16.65" y2="16.65" />
-        </svg>
+      <div v-else-if="displayedRows.length === 0" class="py-16 px-6 flex flex-col items-center justify-center text-zinc-500 dark:text-zinc-400 text-xs text-center space-y-2">
+        <CheckCircle2 v-if="activeCategory === 'conflict'" class="w-7 h-7 text-emerald-500 mb-0.5" />
+        <Search v-else class="w-7 h-7 text-zinc-500 dark:text-zinc-400 mb-0.5" />
         <span class="font-bold text-xs text-zinc-800 dark:text-zinc-200">
           {{
             activeCategory === 'conflict'
@@ -142,27 +106,27 @@
                 : '未检索到符合条件的占用端口'
           }}
         </span>
-        <span class="text-[11px] text-zinc-400 max-w-sm">
+        <span class="text-[11px] text-zinc-500 dark:text-zinc-400 max-w-sm">
           {{
             activeCategory === 'conflict'
               ? '所有已停止项目的端口均处于空闲状态，可随时启动项目'
               : activeCategory === 'dev' && !searchQuery
                 ? 'macOS 系统服务与桌面应用已自动归类至「系统与应用」标签页'
-                : '可尝试清空搜索关键词或切换顶部分类标签'
+                : '可在顶部搜索框调整关键词或切换分类标签'
           }}
         </span>
         <div class="flex items-center space-x-2 mt-1">
           <button
             v-if="searchQuery"
             @click="$emit('update:searchQuery', '')"
-            class="px-3 py-1 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
+            class="oil-btn px-3 py-1 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer"
           >
             清空搜索词
           </button>
           <button
             v-if="activeCategory === 'dev' && portsList.length > 0"
             @click="activeCategory = 'system'"
-            class="px-3 py-1 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer transition-colors"
+            class="oil-btn px-3 py-1 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer"
           >
             查看系统与应用端口 ({{ systemGroupCount }})
           </button>
@@ -171,12 +135,12 @@
 
       <!-- Table Header + Rows -->
       <div v-else>
-        <!-- Column Headers (Strict CSS Grid for Pixel-Perfect Alignment) -->
-        <div class="grid grid-cols-[100px_180px_1fr_210px] items-center gap-3 px-5 py-2 bg-zinc-100/70 dark:bg-zinc-800/60 border-b border-zinc-200/70 dark:border-zinc-800 text-[10px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
+        <!-- Column Headers (Responsive Grid for Tight Window Alignment) -->
+        <div class="grid grid-cols-[76px_minmax(130px,1.15fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 sm:px-5 py-2 bg-zinc-100/70 dark:bg-zinc-800/60 border-b border-zinc-200/70 dark:border-zinc-800 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 tracking-wide">
           <div>监听端口</div>
           <div>服务与类型</div>
           <div>工作目录 / 进程 PID</div>
-          <div class="text-right">快捷操作</div>
+          <div class="text-right min-w-[148px]">快捷操作</div>
         </div>
 
         <!-- Rows List -->
@@ -193,7 +157,7 @@
           >
             <!-- Main Compact Single Line -->
             <div
-              class="grid grid-cols-[100px_180px_1fr_210px] items-center gap-3 px-5 py-2.5 text-xs cursor-pointer"
+              class="grid grid-cols-[76px_minmax(130px,1.15fr)_minmax(0,1fr)_auto] items-center gap-3 px-4 sm:px-5 py-2.5 text-xs cursor-pointer"
               @click="toggleExpand(row.rowKey)"
             >
               <!-- Col 1: Port Badges -->
@@ -202,7 +166,7 @@
                   v-for="pNum in row.ports"
                   :key="pNum"
                   @click="copyPortAddress(pNum)"
-                  class="px-2 py-0.5 rounded-lg font-mono font-bold text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center space-x-1 active:scale-95 shadow-2xs"
+                  class="px-2 py-0.5 rounded-lg font-mono font-bold text-xs whitespace-nowrap shrink-0 oil-btn cursor-pointer flex items-center space-x-1 shadow-2xs"
                   :class="[
                     row.isConflict
                       ? 'bg-amber-500 hover:bg-amber-600 text-white'
@@ -225,62 +189,58 @@
                   <!-- Conflict / Project / Service Type Badge -->
                   <span
                     v-if="row.isConflict"
-                    class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shrink-0 whitespace-nowrap"
+                    class="px-1.5 py-0.5 rounded text-[11px] leading-none font-semibold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 shrink-0 whitespace-nowrap"
                   >
                     冲突: {{ row.projectName }}
                   </span>
                   <span
                     v-else-if="row.category === 'project'"
-                    class="px-1.5 py-0.2 rounded text-[10px] font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0 whitespace-nowrap"
+                    class="px-1.5 py-0.5 rounded text-[11px] leading-none font-semibold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0 whitespace-nowrap"
                   >
                     {{ row.projectName }}
                   </span>
                   <span
                     v-else-if="row.serviceType"
-                    class="px-1.5 py-0.2 rounded text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-200/70 dark:border-zinc-700/70 shrink-0 whitespace-nowrap"
+                    class="px-1.5 py-0.5 rounded text-[11px] leading-none font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200/70 dark:border-zinc-700/70 shrink-0 whitespace-nowrap"
                   >
                     {{ row.serviceType }}
                   </span>
                 </div>
-                <div v-if="row.subtitle" class="text-[11px] text-zinc-400 dark:text-zinc-500 truncate font-mono mt-0.5">
+                <div v-if="row.subtitle" class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate font-mono mt-0.5">
                   {{ row.subtitle }}
                 </div>
               </div>
 
-              <!-- Col 3: Working Directory & PID (Broad space, untruncated) -->
+              <!-- Col 3: Working Directory & PID -->
               <div class="min-w-0 flex flex-col justify-center overflow-hidden">
                 <div
                   v-if="row.displayCwd"
-                  class="text-xs font-mono text-zinc-600 dark:text-zinc-300 truncate hover:underline cursor-pointer"
+                  class="text-xs font-mono text-zinc-700 dark:text-zinc-300 truncate hover:underline cursor-pointer"
                   @click.stop="openFinder(row.cwd)"
                   :title="`在访达中打开: ${row.cwd}`"
                 >
                   {{ row.displayCwd }}
                 </div>
-                <div class="flex items-center space-x-1.5 text-[11px] font-mono text-zinc-400">
+                <div class="flex items-center space-x-1.5 text-[11px] font-mono text-zinc-500 dark:text-zinc-400">
                   <span>PID {{ row.pid }}</span>
                   <span v-if="row.ports.length > 1">· {{ row.ports.length }} 个端口</span>
                   <span class="text-zinc-300 dark:text-zinc-600">·</span>
-                  <span class="text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 transition-colors">
+                  <span class="hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors">
                     {{ expandedKeys.has(row.rowKey) ? '收起详情' : '命令详情' }}
                   </span>
                 </div>
               </div>
 
-              <!-- Col 4: Action Buttons (Identical 2-Char Buttons, Perfectly Aligned) -->
-              <div class="flex items-center justify-end space-x-1.5" @click.stop>
+              <!-- Col 4: Action Buttons -->
+              <div class="flex items-center justify-end space-x-1.5 shrink-0" @click.stop>
                 <!-- Action A: Open (打开) for Web HTTP -->
                 <button
                   v-if="row.protocol === 'http'"
                   @click="openUrl(`http://localhost:${row.port}`)"
-                  class="h-7 w-[62px] justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center space-x-1 active:scale-95 shadow-2xs"
+                  class="oil-btn h-7 px-2.5 justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center space-x-1 shadow-2xs"
                   :title="`在浏览器打开 http://localhost:${row.port}`"
                 >
-                  <svg class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-                    <polyline points="15 3 21 3 21 9" />
-                    <line x1="10" y1="14" x2="21" y2="3" />
-                  </svg>
+                  <ExternalLink class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
                   <span>打开</span>
                 </button>
 
@@ -288,13 +248,10 @@
                 <button
                   v-else
                   @click="copyPortAddress(row.port)"
-                  class="h-7 w-[62px] justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center space-x-1 active:scale-95 shadow-2xs"
+                  class="oil-btn h-7 px-2.5 justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center space-x-1 shadow-2xs"
                   :title="`复制连接地址 localhost:${row.port}`"
                 >
-                  <svg class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                  </svg>
+                  <Copy class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
                   <span>复制</span>
                 </button>
 
@@ -302,19 +259,17 @@
                 <button
                   v-if="row.cwd"
                   @click="openFinder(row.cwd)"
-                  class="h-7 w-[62px] justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer flex items-center space-x-1 active:scale-95 shadow-2xs"
+                  class="oil-btn h-7 px-2.5 justify-center rounded-lg bg-zinc-100/90 hover:bg-zinc-200 dark:bg-zinc-800/90 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center space-x-1 shadow-2xs"
                   :title="`在访达中定位目录: ${row.cwd}`"
                 >
-                  <svg class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" />
-                  </svg>
+                  <FolderOpen class="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400 shrink-0" />
                   <span>目录</span>
                 </button>
 
                 <!-- Action D: Release (释放) or System Protected -->
                 <span
                   v-if="row.isProtected && !row.isConflict"
-                  class="h-7 px-2.5 rounded-lg bg-zinc-100/60 dark:bg-zinc-800/40 text-zinc-400 dark:text-zinc-500 text-xs font-medium whitespace-nowrap shrink-0 border border-zinc-200/50 dark:border-zinc-700/50 select-none flex items-center justify-center"
+                  class="h-7 px-2.5 rounded-lg bg-zinc-100/70 dark:bg-zinc-800/50 text-zinc-500 dark:text-zinc-400 text-xs font-medium whitespace-nowrap shrink-0 border border-zinc-200/60 dark:border-zinc-700/60 select-none flex items-center justify-center"
                   title="系统核心守护进程或容器引擎内部通信端口，受防误杀保护"
                 >
                   系统保护
@@ -323,23 +278,19 @@
                   v-else
                   @click="handleKillPort(row)"
                   :disabled="killingPort === row.port"
-                  class="h-7 w-[62px] justify-center rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer flex items-center space-x-1 active:scale-95 shadow-2xs"
+                  class="oil-btn h-7 px-2.5 justify-center rounded-lg text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer flex items-center space-x-1 shadow-2xs"
                   :class="[
-                    row.isConflict
-                      ? 'bg-amber-600 hover:bg-amber-500 text-white border border-amber-600'
-                      : 'bg-zinc-100/90 hover:bg-rose-50 dark:bg-zinc-800/90 dark:hover:bg-rose-950/60 text-zinc-700 hover:text-rose-600 dark:text-zinc-200 dark:hover:text-rose-300 border border-zinc-200/80 dark:border-zinc-700 hover:border-rose-200 dark:hover:border-rose-800'
+                    confirmKillKey === row.rowKey
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-500 ring-2 ring-rose-500/35'
+                      : row.isConflict
+                        ? 'bg-amber-600 hover:bg-amber-500 text-white border border-amber-600'
+                        : 'bg-zinc-100/90 hover:bg-rose-50 dark:bg-zinc-800/90 dark:hover:bg-rose-950/60 text-zinc-700 hover:text-rose-600 dark:text-zinc-200 dark:hover:text-rose-300 border border-zinc-200/80 dark:border-zinc-700 hover:border-rose-200 dark:hover:border-rose-800'
                   ]"
-                  :title="`终止进程 ${row.command} (PID: ${row.pid}) 并释放端口`"
+                  :title="confirmKillKey === row.rowKey ? '3 秒内再次点击以确认终止进程' : `终止进程 ${row.command} (PID: ${row.pid}) 并释放端口`"
                 >
-                  <svg v-if="killingPort === row.port" class="animate-spin w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-                  </svg>
-                  <svg v-else class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
-                    <line x1="12" y1="2" x2="12" y2="12" />
-                  </svg>
-                  <span>{{ killingPort === row.port ? '释放中' : '释放' }}</span>
+                  <Loader2 v-if="killingPort === row.port" class="animate-spin w-3.5 h-3.5 shrink-0" />
+                  <Power v-else class="w-3.5 h-3.5 shrink-0" />
+                  <span>{{ killingPort === row.port ? '释放中' : (confirmKillKey === row.rowKey ? '确认释放' : '释放') }}</span>
                 </button>
               </div>
             </div>
@@ -350,18 +301,18 @@
               class="px-5 py-3 bg-zinc-100/70 dark:bg-zinc-900/60 border-t border-zinc-200/60 dark:border-zinc-800 text-[11px] font-mono space-y-1.5"
             >
               <div class="flex items-start justify-between gap-4">
-                <div class="text-zinc-600 dark:text-zinc-300 break-all select-all">
-                  <span class="text-zinc-400 select-none mr-1.5 font-bold">$</span>{{ row.fullCommand || row.command }}
+                <div class="text-zinc-700 dark:text-zinc-300 break-all select-all">
+                  <span class="text-zinc-500 dark:text-zinc-400 select-none mr-1.5 font-bold">$</span>{{ row.fullCommand || row.command }}
                 </div>
                 <button
                   @click="copyText(row.fullCommand || row.command, `cmd_${row.rowKey}`)"
-                  class="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 text-[11px] shrink-0 whitespace-nowrap cursor-pointer transition-colors"
+                  class="oil-btn px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-700 text-[11px] shrink-0 whitespace-nowrap cursor-pointer"
                 >
                   {{ copiedKey === `cmd_${row.rowKey}` ? '已复制命令' : '复制启动命令' }}
                 </button>
               </div>
-              <div v-if="row.cwd" class="flex items-center space-x-2 text-zinc-500 dark:text-zinc-400">
-                <span class="text-zinc-400 select-none">完整工作目录:</span>
+              <div v-if="row.cwd" class="flex items-center space-x-2 text-zinc-600 dark:text-zinc-400">
+                <span class="text-zinc-500 dark:text-zinc-400 select-none">完整工作目录:</span>
                 <span class="select-all cursor-pointer hover:underline" @click="openFinder(row.cwd)">{{ row.cwd }}</span>
               </div>
             </div>
@@ -373,9 +324,21 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
+import {
+  Plug,
+  RefreshCw,
+  Loader2,
+  CheckCircle2,
+  Search,
+  ExternalLink,
+  Copy,
+  FolderOpen,
+  Power
+} from 'lucide-vue-next';
 
 const props = defineProps({
+  initialCategory: { type: String, default: 'dev' },
   searchQuery: {
     type: String,
     default: ''
@@ -386,8 +349,10 @@ const emit = defineEmits(['notify', 'update:searchQuery', 'ports-updated']);
 
 const loading = ref(false);
 const portsList = ref([]);
-const activeCategory = ref('dev'); // 'dev' | 'conflict' | 'system' | 'all'
+const activeCategory = ref(props.initialCategory); // 'dev' | 'conflict' | 'system' | 'all'
 const killingPort = ref(null);
+const confirmKillKey = ref('');
+let confirmKillTimer = null;
 const copiedKey = ref('');
 const expandedKeys = ref(new Set());
 
@@ -413,6 +378,14 @@ onMounted(() => {
 
 const conflictCount = computed(() => {
   return portsList.value.filter((p) => p.isConflict).length;
+});
+
+const conflictSummary = computed(() => {
+  const conflict = portsList.value.find(port => port.isConflict);
+  if (!conflict) return '';
+  const affected = conflict.projectName ? `，影响 ${conflict.projectName}` : '';
+  const more = conflictCount.value > 1 ? ` · 共 ${conflictCount.value} 处冲突` : '';
+  return `端口 ${conflict.port} 被 ${conflict.command || '本机进程'} 占用${affected}${more}`;
 });
 
 const devCount = computed(() => {
@@ -446,6 +419,7 @@ const displayedRows = computed(() => {
     list = list.filter(
       (p) =>
         String(p.port).includes(cleanQ) ||
+        String(p.pid ?? '').includes(cleanQ) ||
         (p.command && p.command.toLowerCase().includes(q)) ||
         (p.subtitle && p.subtitle.toLowerCase().includes(q)) ||
         (p.serviceType && p.serviceType.toLowerCase().includes(q)) ||
@@ -507,10 +481,20 @@ async function handleKillPort(item) {
   if (killingPort.value) return;
 
   if (item.category === 'system' && !item.isConflict) {
-    const ok = window.confirm(
-      `提示: [${item.command}] 属于${item.serviceType || '桌面或系统进程'} (PID: ${item.pid}, 端口: ${item.ports.map((p) => ':' + p).join(', ')})。\n\n确认要终止该进程吗？`
-    );
-    if (!ok) return;
+    if (confirmKillKey.value !== item.rowKey) {
+      confirmKillKey.value = item.rowKey;
+      if (confirmKillTimer) clearTimeout(confirmKillTimer);
+      confirmKillTimer = setTimeout(() => {
+        confirmKillKey.value = '';
+      }, 3000);
+      emit('notify', {
+        icon: '!',
+        msg: `[${item.command}] 属于${item.serviceType || '系统或桌面进程'}，3 秒内再次点击以确认终止`
+      });
+      return;
+    }
+    if (confirmKillTimer) clearTimeout(confirmKillTimer);
+    confirmKillKey.value = '';
   }
 
   killingPort.value = item.port;
@@ -571,6 +555,10 @@ function copyText(text, key) {
     }
   }, 2000);
 }
+
+onUnmounted(() => {
+  if (confirmKillTimer) clearTimeout(confirmKillTimer);
+});
 
 defineExpose({
   loadPorts

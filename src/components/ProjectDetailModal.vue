@@ -1,933 +1,1018 @@
 <template>
   <div
-    v-if="project"
-    class="fixed inset-0 z-40 bg-black/50 backdrop-blur-md flex items-center justify-center p-4 select-none window-no-drag"
+    class="fixed inset-0 z-40 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4 select-none window-no-drag"
     @click.self="$emit('close')"
   >
-    <div class="bg-white dark:bg-[#18181b] rounded-3xl shadow-[0_25px_80px_rgba(0,0,0,0.35)] dark:shadow-[0_25px_80px_rgba(0,0,0,0.8)] border border-zinc-200/90 dark:border-zinc-700/80 p-6 w-[560px] max-h-[88vh] flex flex-col overflow-hidden modal-animate text-zinc-800 dark:text-zinc-100 relative">
-      <!-- Specular Top Rim Light -->
-      <div class="absolute inset-x-0 top-0 h-[1.5px] bg-gradient-to-r from-transparent via-zinc-200 dark:via-white/20 to-transparent pointer-events-none rounded-t-3xl"></div>
-
+    <div
+      role="dialog"
+      aria-modal="true"
+      :aria-label="`${project?.name || '项目'} 详情`"
+      class="oil-modal-card bg-white dark:bg-[#18181b] rounded-3xl shadow-[0_24px_70px_rgba(0,0,0,0.3)] dark:shadow-[0_24px_70px_rgba(0,0,0,0.75)] border border-zinc-200/90 dark:border-zinc-700/80 p-5 w-[540px] max-w-[94vw] max-h-[84vh] flex flex-col overflow-hidden text-zinc-800 dark:text-zinc-100 relative"
+    >
       <!-- Close Button -->
       <button
         @click="$emit('close')"
-        class="absolute top-4 right-4 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 w-7 h-7 rounded-full flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer z-10"
+        class="oil-btn absolute top-4 right-4 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100 w-7 h-7 rounded-full flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer z-10"
+        title="关闭 (Esc)"
       >
-        ✕
+        <X :size="15" />
       </button>
 
-      <!-- Fixed Header Area (Top Info + Conflicts + Primary Action + Two-Layer Toolbar) -->
+      <!-- Compact Modal Header -->
       <div class="shrink-0 mb-3">
-        <!-- Top info row (Icon + Meta on left, Primary Action Buttons on right) -->
-        <div class="flex items-start justify-between mb-3 pr-8">
-          <!-- Left: 64x64 Squircle Icon + Meta details -->
-          <div class="flex items-center space-x-3.5 min-w-0 flex-1 mr-3">
-            <!-- 64x64 Squircle Icon with click to change -->
+        <div class="flex items-start justify-between gap-3 pr-8 mb-3">
+          <div class="flex items-center gap-3 min-w-0 flex-1">
+            <!-- Clickable Icon -->
             <div
               @click="showIconPicker = true"
-              class="w-16 h-16 squircle icon-gloss-light flex items-center justify-center text-white shrink-0 relative overflow-hidden group cursor-pointer"
+              class="w-12 h-12 flex items-center justify-center text-white shrink-0 relative group cursor-pointer"
+              :class="isNativeAppIcon ? '' : 'squircle icon-gloss-light overflow-hidden'"
               :style="{ background: displayGradient }"
-              title="点击自定义更换项目图标"
+              title="更换项目图标"
             >
-              <div class="absolute inset-0 bg-gradient-to-tr from-transparent via-white/10 to-white/40 pointer-events-none"></div>
-              
-              <!-- 1. Custom Image (Fills squircle) -->
               <img
                 v-if="project.customIcon"
                 :src="project.customIcon"
-                alt="Project Icon"
-                class="w-full h-full object-cover select-none pointer-events-none"
+                alt=""
+                class="w-full h-full select-none pointer-events-none"
+                :class="isNativeAppIcon ? (isAppProject ? 'object-contain scale-[1.18]' : 'object-cover squircle') : 'object-cover'"
               />
-
-              <!-- 2. Custom Emoji -->
-              <span
-                v-else-if="project.customEmoji"
-                class="text-3xl drop-shadow-md select-none"
-              >
+              <span v-else-if="project.customEmoji" class="text-2xl select-none">
                 {{ project.customEmoji }}
               </span>
+              <TechIcon v-else :name="effectiveTech" :size="24" />
 
-              <!-- 3. Logo -->
-              <TechIcon
-                v-else
-                :name="effectiveTech"
-                :size="30"
-                class="drop-shadow-md"
-              />
-
-              <!-- Hover Camera Overlay -->
-              <div class="absolute inset-0 bg-black/45 backdrop-blur-2xs opacity-0 group-hover:opacity-100 transition-opacity flex flex-col items-center justify-center text-[10px] font-medium text-white space-y-0.5">
-                <span>📷</span>
-                <span>换图标</span>
+              <div class="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                <Camera :size="14" />
               </div>
             </div>
 
-            <!-- Meta info -->
+            <!-- Title, Tech & Description -->
             <div class="flex-1 min-w-0">
-              <div class="flex items-center space-x-2">
-                <!-- Inline Editable Project Name -->
-                <div v-if="isEditingName" class="flex-1 min-w-0">
-                  <input
-                    ref="nameInputRef"
-                    type="text"
-                    v-model="editedName"
-                    @blur="saveProjectName"
-                    @keydown.enter="saveProjectName"
-                    @keydown.esc="isEditingName = false"
-                    class="w-full text-base font-bold text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-lg border border-emerald-500 outline-none"
-                  />
-                </div>
-                <div v-else class="flex items-center space-x-1.5 min-w-0">
-                  <h2
-                    @click="startEditName"
-                    class="text-base font-bold text-zinc-900 dark:text-zinc-100 truncate hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
-                    title="点击修改项目名称"
-                  >
-                    {{ project.name }}
-                  </h2>
-                  <button
-                    @click="startEditName"
-                    class="text-[9px] px-1.5 py-0.5 rounded bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100 border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer flex items-center space-x-0.5 shrink-0"
-                    title="修改项目名称"
-                  >
-                    <span>✏️</span>
-                    <span>改名</span>
-                  </button>
-                </div>
+              <div class="flex items-center gap-2 min-w-0">
+                <input
+                  v-if="isEditingName"
+                  ref="nameInputRef"
+                  type="text"
+                  v-model="editedName"
+                  @blur="saveProjectName"
+                  @keydown.enter="saveProjectName"
+                  @keydown.esc="isEditingName = false"
+                  class="flex-1 min-w-0 text-sm font-bold text-zinc-900 dark:text-zinc-100 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-lg border border-emerald-500 outline-none"
+                />
+                <button
+                  v-else
+                  @click="startEditName"
+                  class="group text-sm font-bold text-zinc-900 dark:text-zinc-100 truncate hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer flex items-center gap-1 text-left"
+                  title="点击修改项目名称"
+                >
+                  <span class="truncate">{{ project.name }}</span>
+                  <Pencil :size="11" class="text-zinc-400 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity" />
+                </button>
 
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 shrink-0">
+                <span class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 shrink-0">
                   {{ effectiveTech }}
                 </span>
 
-                <!-- Git Branch Capsule -->
                 <span
                   v-if="project.gitBranch"
-                  class="px-2 py-0.5 rounded-full text-[10px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-700 shrink-0 flex items-center space-x-1"
-                  :title="`Git 分支: ${project.gitBranch}${project.gitDirty ? ' (有未提交变更)' : ''}`"
+                  class="px-2 py-0.5 rounded-full text-[11px] font-mono bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 shrink-0 flex items-center gap-1"
                 >
-                  <span>🌿 {{ project.gitBranch }}</span>
-                  <span
-                    v-if="project.gitDirty"
-                    class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"
-                    title="存在未提交的代码修改"
-                  ></span>
+                  <GitBranch :size="11" class="text-zinc-500" />
+                  <span>{{ project.gitBranch }}</span>
                 </span>
               </div>
 
-              <!-- Inline Editable Description -->
-              <div v-if="isEditingDesc" class="mt-1">
-                <input
-                  ref="descInputRef"
-                  type="text"
-                  v-model="editedDesc"
-                  @blur="saveProjectDesc"
-                  @keydown.enter="saveProjectDesc"
-                  @keydown.esc="isEditingDesc = false"
-                  class="w-full text-xs text-zinc-700 dark:text-zinc-300 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-lg border border-emerald-500 outline-none"
-                  placeholder="在此输入项目说明..."
-                />
-              </div>
-              <div
+              <input
+                v-if="isEditingDesc"
+                ref="descInputRef"
+                type="text"
+                v-model="editedDesc"
+                @blur="saveProjectDesc"
+                @keydown.enter="saveProjectDesc"
+                @keydown.esc="isEditingDesc = false"
+                class="mt-1 w-full text-xs text-zinc-700 dark:text-zinc-200 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-lg border border-emerald-500 outline-none"
+                placeholder="输入项目说明..."
+              />
+              <p
                 v-else
-                class="flex items-center space-x-1.5 mt-0.5 min-w-0"
+                @click="startEditDesc"
+                class="text-[11px] text-zinc-600 dark:text-zinc-400 truncate mt-0.5 cursor-pointer hover:text-zinc-900 dark:hover:text-zinc-200"
+                title="点击修改项目说明"
               >
-                <p
-                  @click="startEditDesc"
-                  class="text-xs text-zinc-500 dark:text-zinc-400 truncate hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
-                  title="点击修改描述信息"
-                >
-                  {{ project.description || project.composePath }}
-                </p>
-                <button
-                  @click="startEditDesc"
-                  class="text-[9px] text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 transition-colors cursor-pointer shrink-0"
-                  title="修改项目说明"
-                >
-                  ✏️
-                </button>
-              </div>
-
-              <!-- Status badge & Real-time resource breakdown -->
-              <div class="mt-1.5 flex items-center space-x-2">
-                <span
-                  v-if="project.status === 'running'"
-                  class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700 flex items-center space-x-1"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 led-green-light"></span>
-                  <span>运行中</span>
-                </span>
-                <span
-                  v-else-if="project.status === 'starting'"
-                  class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-200/60 dark:border-amber-800/60 flex items-center space-x-1"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>
-                  <span>{{ startingText }}</span>
-                </span>
-                <span
-                  v-else
-                  class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 border border-zinc-200/50 dark:border-zinc-700/50"
-                >
-                  已休眠 / 停止
-                </span>
-
-                <!-- Real-time CPU & Memory Usage Button -->
-                <button
-                  v-if="project.status === 'running' && projectStats"
-                  @click="activeTab = 'devops'"
-                  class="flex items-center space-x-1.5 px-2 py-0.5 rounded-full text-[10px] font-mono bg-zinc-100/90 dark:bg-zinc-800/90 hover:bg-zinc-200/90 dark:hover:bg-zinc-700/90 text-zinc-600 dark:text-zinc-300 border border-zinc-200/70 dark:border-zinc-700/70 transition-colors cursor-pointer"
-                  title="点击跳转到运维监控查看资源消耗明细"
-                >
-                  <span class="text-emerald-600 dark:text-emerald-400 font-semibold">⚡ CPU: {{ projectStats.totalCpu }}</span>
-                  <span class="text-zinc-300 dark:text-zinc-600">·</span>
-                  <span class="text-zinc-700 dark:text-zinc-300 font-medium">内存: {{ projectStats.totalMemMB }} MB</span>
-                  <span class="text-[9px] text-zinc-400">📊</span>
-                </button>
-              </div>
+                {{ project.description || project.projectDir || project.composePath }}
+              </p>
             </div>
           </div>
+        </div>
 
-          <!-- Right: Primary Action Button (Aligned with squircle icon and title) -->
-          <div class="shrink-0 pt-1">
-            <!-- Starting State -->
+        <!-- Primary Action + Quick Utilities Row -->
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-1.5">
             <button
               v-if="project.status === 'starting'"
               disabled
-              class="px-3.5 py-2 bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 font-medium rounded-xl text-xs cursor-not-allowed flex items-center space-x-1.5 border border-zinc-200/80 dark:border-zinc-700 shadow-2xs"
+              class="px-3.5 py-1.5 bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 font-medium rounded-xl text-xs flex items-center gap-1.5 cursor-not-allowed"
             >
-              <svg class="animate-spin h-3.5 w-3.5 text-zinc-500" viewBox="0 0 24 24" fill="none">
-                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-              </svg>
+              <Loader2 :size="13" class="animate-spin" />
               <span>{{ startingText }}</span>
             </button>
 
-            <!-- Running State -->
-            <div v-else-if="project.status === 'running'" class="flex items-center space-x-1.5">
+            <template v-else-if="project.status === 'running'">
               <button
+                v-if="project.frontendUrl"
                 @click="$emit('open-browser', project.frontendUrl)"
-                class="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition-all shadow-md shadow-emerald-600/20 flex items-center space-x-1.5 cursor-pointer active:scale-95"
-                title="在浏览器中直接打开前端网页"
+                class="oil-btn px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
               >
-                <span>🌐</span>
+                <Globe :size="13" />
                 <span>打开网页</span>
               </button>
               <button
                 @click="$emit('stop-project', project)"
-                class="w-8 h-8 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-600 hover:text-rose-600 dark:text-zinc-300 dark:hover:text-rose-400 flex items-center justify-center text-xs transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-700"
-                title="停止项目并释放资源"
+                :disabled="isStopping"
+                class="oil-btn px-3 py-1.5 bg-zinc-100 hover:bg-rose-50 text-zinc-700 hover:text-rose-600 dark:bg-zinc-800 dark:hover:bg-rose-950/50 dark:text-zinc-200 dark:hover:text-rose-300 disabled:opacity-60 disabled:cursor-not-allowed font-medium rounded-xl text-xs flex items-center gap-1 cursor-pointer"
               >
-                <span>⏹</span>
+                <Loader2 v-if="isStopping" :size="12" class="animate-spin" />
+                <Square v-else :size="11" class="fill-current" />
+                <span>{{ isStopping ? '停止中...' : '停止' }}</span>
               </button>
               <button
                 @click="$emit('restart-project', project)"
-                class="w-8 h-8 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-600 dark:text-zinc-300 flex items-center justify-center text-xs transition-colors cursor-pointer border border-zinc-200/80 dark:border-zinc-700"
-                title="重启项目"
+                :disabled="isStopping"
+                class="oil-btn w-8 h-8 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl flex items-center justify-center cursor-pointer"
+                title="重启"
               >
-                <span>🔄</span>
+                <RotateCw :size="13" />
               </button>
-            </div>
+              <button
+                v-if="project.hasBuild && !isDevGroup"
+                @click="$emit('rebuild-start', project)"
+                class="oil-btn px-2.5 py-1.5 rounded-xl text-xs font-medium bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 flex items-center gap-1 cursor-pointer"
+                title="重建最新镜像并重启"
+              >
+                <Hammer :size="12" />
+                <span>重建更新</span>
+              </button>
+            </template>
 
-            <!-- Stopped State: Prominent Launch Button -->
+            <template v-else>
+              <button
+                @click="$emit('start-project', project)"
+                class="oil-btn px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <Rocket :size="13" />
+                <span>{{ isDevGroup ? '开发模式启动' : '成品模式启动' }}</span>
+              </button>
+              <button
+                v-if="project.hasBuild && !isDevGroup"
+                @click="$emit('rebuild-start', project)"
+                class="oil-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/70 dark:hover:bg-amber-900 text-amber-800 dark:text-amber-200 flex items-center gap-1 cursor-pointer"
+                title="重新构建最新源码后启动"
+              >
+                <Hammer :size="12" />
+                <span>重建并启动</span>
+              </button>
+            </template>
+          </div>
+
+          <!-- Compact Developer Tools -->
+          <div class="flex items-center gap-1">
             <button
-              v-else
-              @click="$emit('start-project', project)"
-              class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition-all shadow-md shadow-emerald-600/25 flex items-center space-x-1.5 cursor-pointer active:scale-95"
-              title="一键启动项目并进入前端网页"
+              @click="$emit('open-editor', dirOrCompose, preferredEditor)"
+              class="oil-btn px-2.5 py-1.5 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+              :title="`用 ${currentEditorName} 打开`"
             >
-              <span>🚀</span>
-              <span>一键启动</span>
+              <Code2 :size="12" />
+              <span>{{ currentEditorName }}</span>
+            </button>
+            <button
+              @click="$emit('open-terminal', dirOrCompose)"
+              class="oil-btn w-8 h-8 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer"
+              title="在终端中打开"
+            >
+              <Terminal :size="13" />
+            </button>
+            <button
+              @click="$emit('show-finder', dirOrCompose)"
+              class="oil-btn w-8 h-8 rounded-xl bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 flex items-center justify-center cursor-pointer"
+              title="在访达中显示"
+            >
+              <Folder :size="13" />
+            </button>
+            <button
+              @click="$emit('toggle-pin', project)"
+              :class="project.pinned ? 'bg-amber-500 text-white' : 'bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200'"
+              class="oil-btn w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer"
+              :title="project.pinned ? '取消置顶' : '置顶此项目'"
+            >
+              <Pin :size="13" />
             </button>
           </div>
         </div>
 
-        <!-- Full Port Conflicts Banner (if any detected across all exposed host ports) -->
-        <div v-if="effectiveConflicts.length > 0" class="mb-3 space-y-1.5">
+        <!-- 2-Tab Segmented Bar with Sliding Spring Pill -->
+        <div
+          class="relative grid grid-cols-2 p-1 bg-zinc-100/90 dark:bg-zinc-800/80 rounded-xl text-xs select-none"
+          :style="{ '--idx': activeTabIndex }"
+        >
+          <span
+            aria-hidden="true"
+            class="oil-sliding-pill absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/2)] rounded-lg bg-white dark:bg-zinc-700 shadow-xs pointer-events-none"
+            :style="{ transform: `translateX(${activeTabIndex * 100}%)` }"
+          ></span>
+          <button
+            v-for="tab in tabs"
+            :key="tab.id"
+            @click="activeTab = tab.id"
+            :class="activeTab === tab.id ? 'text-zinc-900 dark:text-zinc-100 font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
+            class="oil-btn relative z-10 py-1.5 rounded-lg flex items-center justify-center gap-1.5 text-xs cursor-pointer"
+          >
+            <component :is="tab.icon" :size="13" />
+            <span>{{ tab.label }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Scrollable Tab Body -->
+      <div class="flex-1 overflow-y-auto pr-1 space-y-3">
+        <div
+          v-if="project.configMissing"
+          class="px-3 py-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/50 rounded-xl flex items-center justify-between text-xs"
+        >
+          <div class="flex items-center gap-2 text-rose-800 dark:text-rose-200 min-w-0 flex-1">
+            <AlertTriangle :size="14" class="shrink-0 text-rose-600 dark:text-rose-400" />
+            <span class="truncate">项目路径不存在：{{ project.projectDir || project.composePath }}</span>
+          </div>
+          <button
+            @click="$emit('relocate-project', project)"
+            class="oil-btn px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded-lg text-[11px] shrink-0 ml-2 flex items-center gap-1 cursor-pointer"
+          >
+            <FolderSearch :size="11" />
+            <span>重新定位</span>
+          </button>
+        </div>
+
+        <!-- TAB 1: Run (Entry URL + 2-Choice Mode + Collapsible Live Logs) -->
+        <div v-if="activeTab === 'run'" class="space-y-2.5">
+          <!-- Prominent At-a-Glance Entry URL Bar -->
+          <div class="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/70 px-3 py-2.5 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0 flex-1">
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  :class="project.status === 'running' ? 'bg-emerald-500 led-green-light' : 'bg-zinc-300 dark:bg-zinc-600'"
+                ></span>
+                <span class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">访问地址</span>
+                <button
+                  @click="$emit('open-browser', displayEntryUrl)"
+                  class="oil-btn text-[13px] font-mono font-semibold truncate text-left cursor-pointer"
+                  :class="project.status === 'running'
+                    ? 'text-emerald-700 dark:text-emerald-400 hover:underline'
+                    : 'text-zinc-900 dark:text-zinc-100 hover:text-emerald-600 dark:hover:text-emerald-400'"
+                  :title="`在浏览器中打开 ${displayEntryUrl}`"
+                >
+                  {{ displayEntryUrl }}
+                </button>
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  @click="copyText(displayEntryUrl, 'entry_url', '访问地址')"
+                  class="oil-btn px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 flex items-center gap-1 cursor-pointer"
+                  title="复制访问地址"
+                >
+                  <Check v-if="copiedField === 'entry_url'" :size="11" class="text-emerald-600 dark:text-emerald-400" />
+                  <Copy v-else :size="11" />
+                  <span>{{ copiedField === 'entry_url' ? '已复制' : '复制' }}</span>
+                </button>
+                <button
+                  @click="handlePingRoute()"
+                  :disabled="pinging"
+                  class="oil-btn px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
+                  title="检测服务端口连通性"
+                >
+                  {{ pinging ? '探测中' : '探活' }}
+                </button>
+                <button
+                  @click="editingUrl = !editingUrl"
+                  class="oil-btn px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-700/60 cursor-pointer"
+                >
+                  {{ editingUrl ? '收起' : '修改' }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="editingUrl" class="space-y-2 pt-2 border-t border-zinc-200/70 dark:border-zinc-700/60">
+              <div class="flex items-center gap-2">
+                <input
+                  v-model="customUrl"
+                  @keydown.enter="saveUrl"
+                  type="text"
+                  class="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-800 dark:text-zinc-100 focus:border-emerald-500"
+                />
+                <button
+                  @click="saveUrl"
+                  class="oil-btn px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer shrink-0"
+                >
+                  保存
+                </button>
+              </div>
+              <div v-if="project.orbLocalUrl" class="flex items-center justify-between text-[11px]">
+                <span class="text-zinc-500 dark:text-zinc-400">快速切换域名</span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    @click="switchUrlMode('localhost')"
+                    class="oil-btn text-[11px] px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    localhost
+                  </button>
+                  <button
+                    @click="switchUrlMode('orb')"
+                    class="oil-btn text-[11px] px-2 py-0.5 rounded bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-700 text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 cursor-pointer"
+                  >
+                    .orb.local
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <p
+              v-if="pingResult"
+              class="text-[11px] font-mono pt-0.5"
+              :class="pingResult.ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'"
+            >
+              {{ pingResult.ok ? `已连通 (${pingResult.statusCode || 'TCP Ready'}, ${pingResult.latencyMs}ms)` : `暂不可达：${pingResult.error || '连接被拒绝'}` }}
+            </p>
+          </div>
+
+          <!-- Simple 2-Choice Mode Toggle (when Docker Compose exists) -->
+          <div v-if="project.hasCompose || project.composePath" class="space-y-2">
+            <div class="flex items-center justify-between text-[11px] px-0.5">
+              <span class="font-medium text-zinc-600 dark:text-zinc-400">启动方式</span>
+              <span class="text-zinc-500 dark:text-zinc-400">
+                {{ isDevGroup ? '本地直接跑命令，改代码即时热更' : '运行打包后的 Docker 容器' }}
+              </span>
+            </div>
+            <div class="relative grid grid-cols-2 p-1 bg-zinc-100 dark:bg-zinc-800/80 rounded-xl text-xs select-none">
+              <span
+                aria-hidden="true"
+                class="oil-sliding-pill absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/2)] rounded-lg bg-zinc-900 dark:bg-emerald-600 shadow-xs pointer-events-none"
+                :style="{ transform: `translateX(${isDevGroup ? 0 : 100}%)` }"
+              ></span>
+              <button
+                @click="selectModeGroup('dev')"
+                :class="isDevGroup ? 'text-white font-semibold' : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'"
+                class="oil-btn relative z-10 py-1.5 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>开发模式</span>
+                <span class="text-[11px] opacity-75 font-normal">热更新</span>
+              </button>
+              <button
+                @click="selectModeGroup('docker')"
+                :class="!isDevGroup ? 'text-white font-semibold' : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white'"
+                class="oil-btn relative z-10 py-1.5 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <span>成品模式</span>
+                <span class="text-[11px] opacity-75 font-normal">Docker</span>
+              </button>
+            </div>
+
+            <!-- Only shown in Dev mode when project actually has DB/multi-service containers -->
+            <label
+              v-if="isDevGroup && hasContainerDeps"
+              class="flex items-center gap-2 px-1 text-[11px] text-zinc-600 dark:text-zinc-400 cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                :checked="effectiveMode === 'hybrid'"
+                @change="toggleContainerDeps($event)"
+                class="rounded border-zinc-300 dark:border-zinc-600 accent-emerald-600 cursor-pointer"
+              />
+              <span class="truncate">同时启动容器依赖（{{ depServiceHint }}）</span>
+            </label>
+          </div>
+          <div v-else class="flex items-center justify-between text-[11px] px-1 text-zinc-500 dark:text-zinc-400">
+            <span>启动方式</span>
+            <span class="font-medium text-emerald-700 dark:text-emerald-400">开发模式 · 本地热更新</span>
+          </div>
+
+          <!-- Quick Multi-Service Toggle Pills (only in Docker 成品模式 when multiple services exist) -->
+          <div v-if="!isDevGroup && serviceList.length > 1" class="flex flex-wrap items-center gap-1.5">
+            <span
+              v-for="svc in serviceList"
+              :key="svc.name"
+              class="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 text-[11px] font-mono text-zinc-700 dark:text-zinc-200"
+            >
+              <span class="w-1.5 h-1.5 rounded-full" :class="svc.isRunning ? 'bg-emerald-500' : 'bg-zinc-400'"></span>
+              <span>{{ svc.name }}</span>
+              <span v-if="svc.hostPort" class="text-zinc-500 dark:text-zinc-400">:{{ svc.hostPort }}</span>
+              <button
+                @click="handleServiceAction(svc.name, svc.isRunning ? 'stop' : 'start')"
+                class="oil-btn text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+              >
+                {{ svc.isRunning ? '停' : '启' }}
+              </button>
+            </span>
+          </div>
+
+          <!-- Subtle Docker Source Change Strip -->
+          <div
+            v-if="project.sourceChanged && !isDevGroup"
+            class="rounded-xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/70 dark:border-amber-800/50 px-3 py-2 flex items-center justify-between gap-2 text-xs"
+          >
+            <div class="flex items-center gap-2 text-amber-900 dark:text-amber-200 min-w-0 flex-1">
+              <Hammer :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span class="truncate">{{ project.sourceChangedReason || '检测到代码变更，建议重建镜像或切换到开发模式' }}</span>
+            </div>
+            <button
+              @click="$emit('rebuild-start', project)"
+              class="oil-btn text-[11px] font-medium text-amber-700 hover:text-amber-900 dark:text-amber-300 dark:hover:text-amber-100 shrink-0 cursor-pointer"
+            >
+              {{ project.status === 'running' ? '重建更新' : '重建并启动' }}
+            </button>
+          </div>
+
+          <!-- Start Error Notice -->
+          <div
+            v-if="lastStartError && project.status !== 'running'"
+            class="px-3 py-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/50 rounded-xl flex items-center justify-between gap-2 text-xs"
+          >
+            <div class="flex items-center gap-2 text-rose-800 dark:text-rose-200 min-w-0 flex-1">
+              <AlertTriangle :size="13" class="shrink-0 text-rose-600 dark:text-rose-400" />
+              <span class="truncate">上次启动失败：{{ lastStartError }}</span>
+            </div>
+            <button
+              @click="$emit('start-project', project)"
+              class="oil-btn px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded-lg text-[11px] shrink-0 cursor-pointer"
+            >
+              重试启动
+            </button>
+          </div>
+
+          <!-- Port Conflict Notices -->
           <div
             v-for="c in effectiveConflicts"
             :key="c.port"
-            class="p-2.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/70 rounded-xl flex items-center justify-between text-xs shadow-2xs"
+            class="px-3 py-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 rounded-xl flex items-center justify-between gap-2 text-xs"
           >
-            <div class="flex items-center space-x-2 text-amber-800 dark:text-amber-200">
-              <span class="text-base">⚠️</span>
-              <div>
-                <div class="font-semibold text-[11px]">端口 :{{ c.port }} 已被占用</div>
-                <div class="text-[10px] text-amber-700 dark:text-amber-300">占用进程: {{ c.details || '未知进程' }} (PID: {{ c.pid || '?' }})</div>
-              </div>
+            <div class="flex items-center gap-2 text-amber-800 dark:text-amber-200 min-w-0">
+              <AlertTriangle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span class="truncate">端口 :{{ c.port }} 被占用 ({{ c.details || '未知进程' }})</span>
             </div>
             <button
               v-if="c.pid || c.port"
               @click="$emit('kill-conflict-process', { pid: c.pid, port: c.port })"
-              class="px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white font-medium rounded-lg text-[10px] shadow-xs cursor-pointer transition-colors"
+              class="oil-btn px-2.5 py-1 bg-amber-600 hover:bg-amber-500 text-white font-medium rounded-lg text-[11px] shrink-0 cursor-pointer"
             >
-              一键释放端口
+              释放端口
             </button>
           </div>
-        </div>
 
-        <!-- Compact Lightweight Developer Toolbar (1 row of 5 neutral tools) -->
-        <div class="grid grid-cols-5 gap-1.5 mb-2.5">
-          <!-- 1. Default IDE (Dynamic preferred editor) -->
-          <button
-            @click="$emit('open-editor', project.composePath, preferredEditor)"
-            class="py-1.5 px-2 bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            :title="`在默认编辑器 (${currentEditorInfo.name}) 中打开项目目录`"
+          <!-- Mismatch Banner when switched mode differs from active runtime -->
+          <div
+            v-if="modeMismatchReason"
+            class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/50 text-[11px]"
           >
-            <span>{{ currentEditorInfo.icon }}</span>
-            <span class="truncate">{{ currentEditorInfo.name }}</span>
-          </button>
-
-          <!-- 2. Cursor (or VS Code fallback) -->
-          <button
-            v-if="preferredEditor === 'cursor'"
-            @click="$emit('open-editor', project.composePath, 'code')"
-            class="py-1.5 px-2 bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            title="在 VS Code 中打开项目目录"
-          >
-            <span>💻</span>
-            <span class="truncate">VS Code</span>
-          </button>
-          <button
-            v-else
-            @click="$emit('open-editor', project.composePath, 'cursor')"
-            class="py-1.5 px-2 bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            title="在 Cursor 编辑器中打开项目目录"
-          >
-            <span>✨</span>
-            <span class="truncate">Cursor</span>
-          </button>
-
-          <!-- 3. Terminal -->
-          <button
-            @click="$emit('open-terminal', project.composePath)"
-            class="py-1.5 px-2 bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            title="在终端中打开项目目录"
-          >
-            <span>⚡</span>
-            <span>终端</span>
-          </button>
-
-          <!-- 4. Finder -->
-          <button
-            @click="$emit('show-finder', project.composePath)"
-            class="py-1.5 px-2 bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            title="在访达中显示项目目录"
-          >
-            <span>📁</span>
-            <span>访达</span>
-          </button>
-
-          <!-- 5. Tags -->
-          <button
-            @click="showTagsPopover = !showTagsPopover"
-            :class="showTagsPopover ? 'bg-zinc-200/90 dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100' : 'bg-zinc-100/60 hover:bg-zinc-200/70 dark:bg-zinc-800/50 dark:hover:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300'"
-            class="py-1.5 px-2 rounded-xl text-[11px] font-medium transition-all flex items-center justify-center space-x-1 cursor-pointer border-none"
-            title="管理工作区分类标签"
-          >
-            <span>🏷️</span>
-            <span>标签<template v-if="currentTags.length > 0"> ({{ currentTags.length }})</template></span>
-          </button>
-        </div>
-
-        <!-- Inline Tags Bar (Toggleable from 🏷️ 标签 button) -->
-        <div v-if="showTagsPopover" class="mb-2.5 p-2.5 rounded-xl bg-zinc-100/80 dark:bg-zinc-800/80 border border-zinc-200/80 dark:border-zinc-700 text-xs animate-in fade-in duration-100">
-          <div class="flex items-center justify-between mb-1.5">
-            <span class="text-[10px] font-semibold text-zinc-600 dark:text-zinc-300">工作区分类标签:</span>
-            <button @click="showTagsPopover = false" class="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 text-xs cursor-pointer">✕</button>
-          </div>
-          <div class="flex flex-wrap gap-1.5 items-center">
-            <span
-              v-for="tag in currentTags"
-              :key="tag"
-              class="inline-flex items-center space-x-1 px-2 py-0.5 rounded-full text-[10px] bg-white dark:bg-zinc-700 border border-zinc-200 dark:border-zinc-600 text-zinc-700 dark:text-zinc-200 shadow-2xs"
+            <div class="flex items-center gap-1.5 text-amber-800 dark:text-amber-200 min-w-0">
+              <AlertTriangle :size="13" class="shrink-0 text-amber-600 dark:text-amber-400" />
+              <span class="truncate">{{ modeMismatchReason }}</span>
+            </div>
+            <button
+              @click="$emit('restart-project', project)"
+              class="oil-btn px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-medium shrink-0 cursor-pointer"
             >
-              <span>#{{ tag }}</span>
-              <button @click="removeTag(tag)" class="hover:text-rose-500 cursor-pointer ml-0.5">✕</button>
-            </span>
-            <div class="flex items-center space-x-1">
+              立即重启切换
+            </button>
+          </div>
+
+          <!-- Collapsible Live Logs Accordion (collapsed by default) -->
+          <div class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-zinc-50/70 dark:bg-zinc-900/50">
+            <button
+              @click="showLogs = !showLogs"
+              class="oil-btn w-full px-3.5 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <ScrollText :size="14" class="text-zinc-600 dark:text-zinc-300 shrink-0" />
+                <span class="text-xs font-semibold text-zinc-800 dark:text-zinc-100">实时日志</span>
+                <span
+                  v-if="lastStartError && project.status !== 'running'"
+                  class="px-1.5 py-0.5 rounded-md text-[11px] leading-none font-medium bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 shrink-0"
+                >
+                  有报错
+                </span>
+                <span
+                  v-else-if="project.waitingForReady"
+                  class="text-xs text-orange-600 dark:text-orange-400"
+                >
+                  等待服务就绪
+                </span>
+                <span
+                  v-else-if="project.status === 'running'"
+                  class="px-1.5 py-0.5 rounded-md text-[11px] leading-none font-medium bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 shrink-0"
+                >
+                  运行中
+                </span>
+              </div>
+              <div class="flex items-center gap-1.5 text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">
+                <span>{{ showLogs ? '收起' : '展开查看' }}</span>
+                <ChevronDown :size="14" class="transition-transform duration-150" :class="showLogs ? 'rotate-180' : ''" />
+              </div>
+            </button>
+
+            <div v-if="showLogs" class="p-2.5 pt-0">
+              <LogsDrawer
+                :show="true"
+                :project="project"
+                :service-list="serviceList"
+                :initial-service="initialLogService"
+                @close="showLogs = false"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 2: Settings (Basics + Collapsible Accordions) -->
+        <div v-else-if="activeTab === 'settings'" class="space-y-3">
+          <!-- Compact Single-Line Dev Command (configured inside Settings) -->
+          <div v-if="isDevGroup" class="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 px-3 py-2 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 min-w-0 flex-1">
+                <span class="text-[11px] text-zinc-500 dark:text-zinc-400 shrink-0">启动命令</span>
+                <code class="text-xs font-mono text-zinc-800 dark:text-zinc-100 truncate">
+                  {{ project.devCommand || '未设置' }}
+                </code>
+                <span v-if="project.devPid" class="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 shrink-0">
+                  PID {{ project.devPid }}
+                </span>
+              </div>
+              <button
+                @click="editingCommand = !editingCommand"
+                class="oil-btn text-[11px] text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 font-medium cursor-pointer shrink-0"
+              >
+                {{ editingCommand ? '收起' : '修改' }}
+              </button>
+            </div>
+
+            <div v-if="editingCommand" class="space-y-2 pt-1.5 border-t border-zinc-200/70 dark:border-zinc-700/60">
+              <div class="flex items-center gap-2">
+                <input
+                  v-model="draftDevCommand"
+                  @keydown.enter="saveDevCommand"
+                  type="text"
+                  placeholder="如 pnpm dev / npm run dev / python3 app.py"
+                  class="flex-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-800 dark:text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  @click="saveDevCommand"
+                  class="oil-btn px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer shrink-0"
+                >
+                  保存
+                </button>
+              </div>
+              <div v-if="suggestedDevScripts.length > 0" class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="sc in suggestedDevScripts"
+                  :key="sc.name"
+                  @click="applyDetectedScript(sc.command)"
+                  :class="draftDevCommand === sc.command
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:border-emerald-400'"
+                  class="oil-btn px-2 py-0.5 rounded-md border text-[11px] font-mono cursor-pointer"
+                >
+                  {{ sc.command }}
+                </button>
+              </div>
+              <div v-else class="flex flex-wrap gap-1.5">
+                <button
+                  v-for="preset in quickDevPresets"
+                  :key="preset"
+                  @click="applyDetectedScript(preset)"
+                  :class="draftDevCommand === preset
+                    ? 'bg-emerald-600 text-white border-emerald-500'
+                    : 'bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 border-zinc-200 dark:border-zinc-700 hover:border-emerald-400'"
+                  class="oil-btn px-2 py-0.5 rounded-md border text-[11px] font-mono cursor-pointer"
+                >
+                  {{ preset }}
+                </button>
+              </div>
+            </div>
+            <LocalLaunchSettings
+              :project="project"
+              @update="emit('update-config', { id: project.id, updates: $event })"
+            />
+          </div>
+
+          <!-- Tags -->
+          <div class="space-y-1.5">
+            <span class="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">标签</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span
+                v-for="tag in currentTags"
+                :key="tag"
+                class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-200"
+              >
+                <span>#{{ tag }}</span>
+                <button @click="removeTag(tag)" class="hover:text-rose-500 cursor-pointer flex items-center">
+                  <X :size="11" />
+                </button>
+              </span>
               <input
                 v-model="newTagInput"
                 @keydown.enter="addCustomTag"
                 type="text"
-                placeholder="+ 回车添加标签"
-                class="px-2 py-0.5 rounded-full text-[10px] bg-white dark:bg-zinc-700 border border-zinc-200 dark:border-zinc-600 text-zinc-700 dark:text-zinc-300 outline-none focus:border-emerald-500 w-24"
+                placeholder="+ 回车添加"
+                class="px-2.5 py-1 rounded-full text-[11px] bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 outline-none focus:border-emerald-500 w-28"
               />
             </div>
           </div>
-        </div>
 
-        <!-- Segmented Control Bar (Flexible column distribution) -->
-        <div class="flex items-center space-x-1 p-1 bg-zinc-100/80 dark:bg-zinc-800/80 border border-zinc-200/60 dark:border-zinc-700/60 rounded-xl text-xs select-none">
-          <button
-            @click="activeTab = 'services'"
-            :class="activeTab === 'services' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>🧩</span>
-            <span>服务 ({{ serviceList.length }})</span>
-          </button>
-
-          <!-- 🗄️ 数据库 Tab (Only shown if dbServices.length > 0) -->
-          <button
-            v-if="dbServices.length > 0"
-            @click="activeTab = 'database'"
-            :class="activeTab === 'database' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>🗄️</span>
-            <span>数据库 ({{ dbServices.length }})</span>
-          </button>
-
-          <button
-            @click="activeTab = 'logs'"
-            :class="activeTab === 'logs' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>📜</span>
-            <span>日志</span>
-          </button>
-
-          <button
-            @click="activeTab = 'env'"
-            :class="activeTab === 'env' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>📝</span>
-            <span>.env</span>
-          </button>
-
-          <button
-            @click="activeTab = 'memo'"
-            :class="activeTab === 'memo' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>📋</span>
-            <span>便签</span>
-          </button>
-
-          <button
-            @click="activeTab = 'devops'"
-            :class="activeTab === 'devops' ? 'bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-xs font-semibold' : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'"
-            class="flex-1 py-1 rounded-lg transition-all flex items-center justify-center space-x-1 text-[11px] cursor-pointer"
-          >
-            <span>🛠️</span>
-            <span>运维</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Tab Content Body (Scrollable, single vertical scrollbar) -->
-      <div class="flex-1 overflow-y-auto pr-1 space-y-3.5">
-        <!-- Tab 1: Services (Microservices List, Frontend URL & Ping) -->
-        <template v-if="activeTab === 'services'">
-          <!-- Microservices List & Independent Controls (Frameless clean layout) -->
-          <div class="space-y-2">
-            <div class="flex items-center justify-between text-[11px] font-semibold text-zinc-600 dark:text-zinc-400 px-0.5">
-              <div class="flex items-center space-x-1.5">
-                <span>微服务列表</span>
-                <span class="text-[10px] text-zinc-400 font-normal">({{ serviceList.length }})</span>
-              </div>
-              <div class="flex items-center space-x-1.5">
-                <button
-                  v-if="hasMiddleware"
-                  @click="handleStartMiddleware"
-                  :disabled="startingMiddleware"
-                  class="px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 text-[10px] font-medium transition-all flex items-center space-x-1 cursor-pointer"
-                  title="单独启动数据库与缓存中间件微服务 (可在宿主机本地独立运行前端/后端)"
-                >
-                  <span>{{ startingMiddleware ? '⏳' : '⚡' }}</span>
-                  <span>仅启动中间件</span>
-                </button>
-              </div>
-            </div>
-
-            <!-- Naturally expanding list without inner scrollbar -->
-            <div class="space-y-1.5">
-              <div
-                v-for="(svc, idx) in serviceList"
-                :key="idx"
-                class="group flex items-center justify-between text-xs py-2 px-3 rounded-xl bg-zinc-50/80 hover:bg-zinc-100/90 dark:bg-zinc-800/40 dark:hover:bg-zinc-800/80 border border-zinc-200/60 dark:border-zinc-700/60 transition-colors shadow-2xs"
+          <!-- Collapsible Advanced Accordions (all closed by default) -->
+          <div class="space-y-2 pt-1">
+            <!-- 1. Environment Variables -->
+            <div class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-zinc-50/70 dark:bg-zinc-900/50">
+              <button
+                @click="toggleSection('env')"
+                class="oil-btn w-full px-3.5 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
               >
-                <!-- Left: Status dot + Service name + Tech badge -->
-                <div class="flex items-center space-x-2 min-w-0">
-                  <span
-                    class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :class="svc.isRunning ? 'bg-emerald-500 led-green-light' : 'bg-zinc-300 dark:bg-zinc-600'"
-                  ></span>
-                  <span class="font-medium text-zinc-700 dark:text-zinc-200 truncate">{{ svc.name }}</span>
-                  <span
-                    v-if="svc.isCurrentFrontend"
-                    class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-zinc-200/80 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-300/80 dark:border-zinc-600 shrink-0"
-                  >
-                    当前前端
-                  </span>
-                  <span
-                    v-else-if="svc.dbInfo?.isDb"
-                    class="px-1.5 py-0.5 rounded text-[9px] font-medium bg-zinc-100 dark:bg-zinc-700/60 text-zinc-600 dark:text-zinc-300 border border-zinc-200/80 dark:border-zinc-700 shrink-0 flex items-center space-x-0.5"
-                  >
-                    <span>{{ svc.dbInfo.icon }}</span>
-                    <span>{{ svc.dbInfo.label }}</span>
-                  </span>
-                </div>
-
-                <!-- Right: Static Port Info + Hover-to-reveal Action Buttons -->
-                <div class="flex items-center space-x-2 shrink-0 ml-2">
-                  <!-- Port Info (Always visible) -->
-                  <div class="flex items-center space-x-1">
-                    <template v-if="svc.hostPort">
-                      <button
-                        v-if="svc.isRunning"
-                        @click="$emit('open-browser', `http://localhost:${svc.hostPort}`)"
-                        class="px-1.5 py-0.5 text-[10px] font-mono font-medium text-zinc-700 dark:text-zinc-300 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 rounded border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer"
-                        :title="`在浏览器中直接打开 :${svc.hostPort}`"
-                      >
-                        :{{ svc.hostPort }} ↗
-                      </button>
-                      <span v-else class="font-mono text-[10px] text-zinc-400">
-                        :{{ svc.hostPort }}
-                      </span>
-                    </template>
-                    <span v-else class="font-mono text-[10px] text-zinc-400">内部通信</span>
-                  </div>
-
-                  <!-- Hover-to-reveal Actions -->
-                  <div class="flex items-center space-x-1 opacity-0 group-hover:opacity-100 transition-opacity duration-150">
-                    <!-- 设为默认前端 -->
-                    <button
-                      v-if="svc.hostPort && !svc.isCurrentFrontend"
-                      @click="setAsFrontend(svc.hostPort)"
-                      class="px-1.5 py-0.5 text-[9px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 rounded transition-colors cursor-pointer"
-                      title="将此端口设为默认前端入口"
-                    >
-                      设为入口
-                    </button>
-
-                    <!-- OrbStack URL -->
-                    <button
-                      v-if="svc.orbLocalUrl && svc.isRunning"
-                      @click="$emit('open-browser', svc.orbLocalUrl)"
-                      class="px-1.5 py-0.5 text-[10px] font-mono text-zinc-700 dark:text-zinc-300 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 rounded transition-colors cursor-pointer"
-                      :title="`在浏览器中打开 OrbStack 专属域名 (${svc.orbLocalUrl})`"
-                    >
-                      orb ↗
-                    </button>
-
-                    <!-- 命令行 (Only when running) -->
-                    <button
-                      v-if="svc.isRunning"
-                      @click="handleExecContainer(svc.name)"
-                      class="px-1.5 py-0.5 text-[10px] text-zinc-600 dark:text-zinc-300 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 rounded border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer flex items-center space-x-0.5 font-mono"
-                      title="进入该容器内部命令行环境 (docker exec -it)"
-                    >
-                      <span class="font-bold">&gt;_</span>
-                      <span>终端</span>
-                    </button>
-
-                    <!-- Single Service Start / Stop / Restart -->
-                    <button
-                      v-if="!svc.isRunning"
-                      @click="handleServiceAction(svc.name, 'start')"
-                      :disabled="operatingServices[svc.name]"
-                      class="px-2 py-0.5 rounded text-[10px] font-medium bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer flex items-center space-x-1"
-                      title="单独启动此微服务容器"
-                    >
-                      <span v-if="operatingServices[svc.name] === 'start'">⏳</span>
-                      <span v-else>▶</span>
-                      <span>启动</span>
-                    </button>
-
-                    <template v-else>
-                      <button
-                        @click="handleServiceAction(svc.name, 'restart')"
-                        :disabled="operatingServices[svc.name]"
-                        class="w-6 h-6 rounded text-[10px] text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer flex items-center justify-center"
-                        title="单独重启此微服务"
-                      >
-                        <span v-if="operatingServices[svc.name] === 'restart'">⏳</span>
-                        <span v-else>🔄</span>
-                      </button>
-                      <button
-                        @click="handleServiceAction(svc.name, 'stop')"
-                        :disabled="operatingServices[svc.name]"
-                        class="w-6 h-6 rounded text-[10px] text-zinc-600 dark:text-zinc-300 hover:text-rose-600 dark:hover:text-rose-400 bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 transition-colors cursor-pointer flex items-center justify-center"
-                        title="单独停止此微服务"
-                      >
-                        <span v-if="operatingServices[svc.name] === 'stop'">⏳</span>
-                        <span v-else>⏹</span>
-                      </button>
-                    </template>
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <FileSliders :size="14" class="text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-zinc-800 dark:text-zinc-100">环境变量 (.env)</div>
+                    <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">管理 .env 配置文件</div>
                   </div>
                 </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Custom Frontend URL Setting, OrbStack Native Domain & Live Health/Ping Diagnostics -->
-          <div class="pt-3 border-t border-zinc-200 dark:border-zinc-800 flex flex-col space-y-2">
-            <div class="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
-              <span class="font-semibold text-zinc-600 dark:text-zinc-300">前端服务入口与测速探活:</span>
-              <!-- Live Ping Badge -->
-              <div class="flex items-center space-x-1.5 font-mono text-[10px]">
-                <span v-if="pinging" class="text-zinc-400 flex items-center space-x-1">
-                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping"></span>
-                  <span>探活中...</span>
-                </span>
-                <span
-                  v-else-if="pingResult"
-                  class="px-2 py-0.5 rounded-full border flex items-center space-x-1"
-                  :class="pingResult.ok ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-700' : 'bg-rose-50 dark:bg-rose-950/50 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-700'"
-                >
-                  <span class="w-1.5 h-1.5 rounded-full" :class="pingResult.ok ? 'bg-emerald-500 led-green-light' : 'bg-rose-500'"></span>
-                  <span>{{ pingResult.statusCode ? `${pingResult.statusCode} ${pingResult.statusText}` : (pingResult.error || '未响应') }}</span>
-                  <span v-if="pingResult.latencyMs" class="text-zinc-400">· {{ pingResult.latencyMs }}ms</span>
-                </span>
-                <button
-                  v-if="project.status === 'running'"
-                  @click="handlePingRoute()"
-                  class="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 text-[10px] font-sans transition-colors cursor-pointer flex items-center space-x-1"
-                  title="即时发起 HTTP/TCP 请求测试服务连通性与毫秒延迟"
-                >
-                  <span>⚡</span>
-                  <span>测速探活</span>
-                </button>
+                <ChevronDown :size="14" class="text-zinc-400 shrink-0 transition-transform duration-150" :class="openSection === 'env' ? 'rotate-180' : ''" />
+              </button>
+              <div v-if="openSection === 'env'" class="px-3.5 pb-3.5 pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80">
+                <EnvEditorDrawer
+                  :show="true"
+                  :embedded="true"
+                  :project="projectForEnv"
+                  @close="openSection = ''"
+                  @toast="(icon, msg) => emit('notify', { icon, msg })"
+                  @restart-project="$emit('restart-project', project)"
+                />
               </div>
             </div>
 
-            <!-- OrbStack Domain vs Localhost quick switcher -->
-            <div v-if="project.orbLocalUrl" class="flex items-center space-x-2 text-[10px] text-zinc-500">
-              <span>入口模式:</span>
+            <!-- 2. Custom Quick Scripts -->
+            <div class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-zinc-50/70 dark:bg-zinc-900/50">
               <button
-                @click="switchUrlMode('localhost')"
-                :class="!customUrl.includes('orb.local') ? 'bg-zinc-800 text-white dark:bg-zinc-200 dark:text-zinc-900 font-semibold shadow-xs' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'"
-                class="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 transition-colors cursor-pointer flex items-center space-x-1"
+                @click="toggleSection('scripts')"
+                class="oil-btn w-full px-3.5 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
               >
-                <span>💻</span>
-                <span>localhost:{{ project.frontendPort || 8080 }}</span>
-              </button>
-              <button
-                @click="switchUrlMode('orb')"
-                :class="customUrl.includes('orb.local') ? 'bg-zinc-800 text-white dark:bg-zinc-200 dark:text-zinc-900 font-semibold shadow-xs' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'"
-                class="px-2 py-0.5 rounded-md border border-zinc-200 dark:border-zinc-700 transition-colors cursor-pointer flex items-center space-x-1"
-              >
-                <span>🌐</span>
-                <span>OrbStack 原生域名</span>
-              </button>
-            </div>
-
-            <div class="flex items-center space-x-2">
-              <input
-                type="text"
-                v-model="customUrl"
-                class="flex-1 bg-zinc-100 dark:bg-zinc-800 focus:bg-white dark:focus:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 focus:border-zinc-400 dark:focus:border-zinc-500 rounded-xl px-3 py-1.5 text-xs font-mono text-zinc-700 dark:text-zinc-200 focus:outline-none transition-all"
-                placeholder="http://localhost:8080"
-              />
-              <button
-                @click="saveUrl"
-                class="px-3.5 py-1.5 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 border border-zinc-200 dark:border-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-xl text-xs font-medium transition-colors cursor-pointer"
-              >
-                保存入口
-              </button>
-            </div>
-          </div>
-        </template>
-
-        <!-- Tab: Database (Dedicated Tab) -->
-        <template v-else-if="activeTab === 'database'">
-          <div class="space-y-3">
-            <div class="flex items-center justify-between px-0.5">
-              <div class="flex items-center space-x-2 text-[11px] font-semibold text-zinc-600 dark:text-zinc-300">
-                <span>🗄️</span>
-                <span>已识别数据库微服务 ({{ dbServices.length }})</span>
-              </div>
-              <!-- Web Database Management UI link (e.g. Adminer / pgAdmin) if present -->
-              <button
-                v-if="detectedWebAdmin"
-                @click="openWebAdmin(detectedWebAdmin.url)"
-                class="px-2.5 py-1 rounded-lg text-[10px] font-medium bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-700 transition-colors flex items-center space-x-1 cursor-pointer"
-                :title="`在浏览器中打开 ${detectedWebAdmin.label} (${detectedWebAdmin.url})`"
-              >
-                <span>🌐</span>
-                <span>打开 {{ detectedWebAdmin.label }}</span>
-              </button>
-              <span v-else class="text-[10px] text-zinc-400">一键调用客户端直连或复制 URI</span>
-            </div>
-
-            <div class="space-y-2">
-              <div
-                v-for="(db, i) in dbServices"
-                :key="i"
-                class="bg-white dark:bg-zinc-800/90 rounded-xl p-3 border border-zinc-200/80 dark:border-zinc-700 text-[11px] shadow-2xs space-y-2.5"
-              >
-                <!-- Upper Row: DB info & Main Action Buttons -->
-                <div class="flex items-center justify-between">
-                  <div class="flex items-center space-x-2 truncate mr-2">
-                    <span class="text-base shrink-0">{{ db.icon }}</span>
-                    <div class="flex items-center space-x-1.5 truncate">
-                      <span class="font-semibold text-zinc-800 dark:text-zinc-100 truncate">{{ db.name }}</span>
-                      <span class="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono font-medium shrink-0">({{ db.label }})</span>
-                      <span
-                        v-if="db.isOrbDirect"
-                        class="px-1.5 py-0.2 rounded text-[9px] font-mono bg-zinc-100 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 border border-zinc-200 dark:border-zinc-600 shrink-0"
-                        title="容器未暴露宿主机端口，已通过 OrbStack 容器专属域名原生直连"
-                      >
-                        OrbStack 内网直连
-                      </span>
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <TerminalSquare :size="14" class="text-zinc-600 dark:text-zinc-300 shrink-0" />
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-zinc-800 dark:text-zinc-100">快捷脚本</div>
+                    <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                      {{ (project.scripts || []).length ? `${project.scripts.length} 个常用命令` : '添加迁移 / 构建等终端命令' }}
                     </div>
                   </div>
-
-                  <!-- Right Action Buttons -->
-                  <div class="flex items-center space-x-1 shrink-0">
-                    <!-- 🔗 唤起客户端 -->
-                    <button
-                      @click="openDbClient(db)"
-                      class="px-2 py-1 rounded-lg text-[10px] font-medium bg-zinc-900 hover:bg-zinc-800 text-white dark:bg-zinc-100 dark:hover:bg-white dark:text-zinc-900 transition-colors cursor-pointer flex items-center space-x-1 shadow-2xs"
-                      title="唤起本地客户端直连（若容器已休眠将自动按需唤醒）"
-                    >
-                      <span>🔗</span>
-                      <span>唤起客户端</span>
-                    </button>
-
-                    <!-- >_ 数据库命令行 -->
-                    <button
-                      @click="handleOpenDbTerminal(db)"
-                      :disabled="openingDbTerminal === db.name"
-                      class="px-2 py-1 rounded-lg text-[10px] font-medium bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-700 dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-200 border border-zinc-200/80 dark:border-zinc-600 transition-colors cursor-pointer flex items-center space-x-1 font-mono shadow-2xs"
-                      title="在原生终端中打开免密直连命令行 (psql / mysql / redis-cli / mongosh)"
-                    >
-                      <span>&gt;_</span>
-                      <span>{{ openingDbTerminal === db.name ? '唤起中...' : '数据库命令行' }}</span>
-                    </button>
-
-                    <!-- 📥 恢复 SQL (Only Postgres / MySQL / MariaDB) -->
-                    <button
-                      v-if="db.type === 'postgres' || db.type === 'mysql' || db.type === 'mariadb'"
-                      @click="handleRestoreDatabase(db)"
-                      :disabled="restoringDb === db.name"
-                      class="px-2 py-1 rounded-lg text-[10px] font-medium bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-700/60 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-600 transition-colors shrink-0 cursor-pointer flex items-center space-x-1"
-                      title="选择本地 .sql 文件并恢复导入至数据库（若容器休眠将自动唤醒）"
-                    >
-                      <span>{{ restoringDb === db.name ? '⏳' : '📥' }}</span>
-                      <span>{{ restoringDb === db.name ? '恢复中...' : '恢复 SQL' }}</span>
-                    </button>
-
-                    <!-- 📤 备份 SQL (Only Postgres / MySQL / MariaDB) -->
-                    <button
-                      v-if="db.type === 'postgres' || db.type === 'mysql' || db.type === 'mariadb'"
-                      @click="handleDumpDatabase(db)"
-                      :disabled="dumpingDb === db.name"
-                      class="px-2 py-1 rounded-lg text-[10px] font-medium bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-700/60 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 border border-zinc-200 dark:border-zinc-600 transition-colors shrink-0 cursor-pointer flex items-center space-x-1"
-                      title="一键将数据库备份导出为 SQL 脚本至 Downloads 目录"
-                    >
-                      <span>{{ dumpingDb === db.name ? '⏳' : '📤' }}</span>
-                      <span>{{ dumpingDb === db.name ? '备份中...' : '备份 SQL' }}</span>
-                    </button>
-                  </div>
                 </div>
-
-                <!-- Lower Row: Masked URI with Eye Toggle + Segmented Copy Capsule -->
-                <div class="flex items-center justify-between pt-1 border-t border-zinc-100 dark:border-zinc-700/50">
-                  <div class="flex items-center space-x-1.5 truncate max-w-[62%]">
-                    <span class="text-[10px] text-zinc-500 dark:text-zinc-400 font-mono truncate select-all" :title="db.uri">
-                      {{ getDisplayUri(db) }}
-                    </span>
-                    <button
-                      @click="toggleDbPassword(db.name)"
-                      class="text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 transition-colors cursor-pointer text-[11px] shrink-0"
-                      :title="showDbPasswords[db.name] ? '点击隐藏明文密码' : '点击显示明文密码'"
-                    >
-                      <span>{{ showDbPasswords[db.name] ? '👁️' : '🙈' }}</span>
-                    </button>
-                  </div>
-
-                  <!-- Compact Segmented Copy Group -->
-                  <div class="inline-flex items-center rounded-md bg-zinc-100 dark:bg-zinc-700/60 p-0.5 text-[9px] font-medium border border-zinc-200/80 dark:border-zinc-700 shrink-0">
-                    <button
-                      @click="copyText(db.uri, `uri_${db.name}`, '连接串')"
-                      class="px-1.5 py-0.5 rounded hover:bg-white dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
-                    >
-                      {{ copiedField === `uri_${db.name}` ? '✓ 已复制' : '复制 URI' }}
-                    </button>
-
-                    <template v-if="db.jdbcUrl || db.type === 'postgres' || db.type === 'mysql' || db.type === 'mariadb'">
-                      <span class="text-zinc-300 dark:text-zinc-500">|</span>
-                      <button
-                        @click="copyText(db.jdbcUrl || db.uri, `jdbc_${db.name}`, 'JDBC URL')"
-                        class="px-1.5 py-0.5 rounded hover:bg-white dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
-                        title="复制 Java 适用标准 JDBC 连接 URL"
-                      >
-                        {{ copiedField === `jdbc_${db.name}` ? '✓ 已复制' : '复制 JDBC' }}
-                      </button>
-                    </template>
-
-                    <template v-if="db.password">
-                      <span class="text-zinc-300 dark:text-zinc-500">|</span>
-                      <button
-                        @click="copyText(db.password, `pass_${db.name}`, '密码')"
-                        class="px-1.5 py-0.5 rounded hover:bg-white dark:hover:bg-zinc-600 text-zinc-700 dark:text-zinc-200 transition-colors cursor-pointer"
-                        title="单独复制该数据库明文密码"
-                      >
-                        {{ copiedField === `pass_${db.name}` ? '✓ 已复制' : '复制密码' }}
-                      </button>
-                    </template>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <!-- Tab 2: Logs -->
-        <template v-else-if="activeTab === 'logs'">
-          <LogsDrawer
-            :show="true"
-            :project="project"
-            :service-list="serviceList"
-            @close="activeTab = 'services'"
-          />
-        </template>
-
-        <!-- Tab 3: .env Editor -->
-        <template v-else-if="activeTab === 'env'">
-          <EnvEditorDrawer
-            :show="true"
-            :project="project"
-            @close="activeTab = 'services'"
-            @toast="(icon, msg) => emit('notify', { icon, msg })"
-            @restart-project="$emit('restart-project', project)"
-          />
-        </template>
-
-        <!-- Tab 4: Memo -->
-        <template v-else-if="activeTab === 'memo'">
-          <div class="bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/80 rounded-2xl p-4 text-xs shadow-sm flex flex-col space-y-3">
-            <div class="flex items-center justify-between pb-2 border-b border-amber-200/60 dark:border-amber-800/60 text-[11px]">
-              <div class="flex items-center space-x-2 text-amber-900 dark:text-amber-200">
-                <span class="text-sm">📋</span>
-                <span class="font-semibold">工程专属备忘录 (本地账号 / 提示 / 接口文档)</span>
-              </div>
-              <button
-                @click="copyMemo"
-                class="px-2.5 py-1 rounded-lg bg-amber-100 dark:bg-amber-900/60 hover:bg-amber-200 dark:hover:bg-amber-800 text-amber-800 dark:text-amber-200 text-[10px] font-medium transition-colors cursor-pointer"
-              >
-                {{ copiedMemo ? '✓ 已复制' : '复制便签' }}
+                <ChevronDown :size="14" class="text-zinc-400 shrink-0 transition-transform duration-150" :class="openSection === 'scripts' ? 'rotate-180' : ''" />
               </button>
+              <div v-if="openSection === 'scripts'" class="px-3 pb-3 pt-1 space-y-2">
+                <div class="flex items-center justify-end">
+                  <button
+                    @click="showAddScript = !showAddScript"
+                    class="oil-btn px-2.5 py-1 rounded-lg bg-zinc-100 hover:bg-zinc-200 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer"
+                  >
+                    {{ showAddScript ? '收起表单' : '+ 添加脚本' }}
+                  </button>
+                </div>
+
+                <div v-if="showAddScript" class="p-2.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/80 dark:border-zinc-800 space-y-2">
+                  <div class="grid grid-cols-2 gap-2">
+                    <input
+                      v-model="draftScript.name"
+                      type="text"
+                      placeholder="名称 (如：数据库迁移)"
+                      class="px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                    <input
+                      v-model="draftScript.command"
+                      type="text"
+                      placeholder="命令 (如：npx prisma migrate dev)"
+                      class="px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-700 text-xs font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div class="flex justify-end">
+                    <button
+                      @click="addProjectScript"
+                      class="oil-btn px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium cursor-pointer"
+                    >
+                      保存脚本
+                    </button>
+                  </div>
+                </div>
+
+                <div v-if="(project.scripts || []).length === 0 && !showAddScript" class="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  暂无快捷脚本，可添加常用迁移、Seed 或安装依赖命令并在终端一键执行。
+                </div>
+
+                <div v-else class="space-y-1.5">
+                  <div
+                    v-for="sc in project.scripts || []"
+                    :key="sc.id"
+                    class="flex items-center justify-between px-3 py-2 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200/60 dark:border-zinc-800 text-xs"
+                  >
+                    <div class="min-w-0 pr-2">
+                      <div class="font-medium text-zinc-800 dark:text-zinc-100 truncate">{{ sc.name }}</div>
+                      <div class="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 truncate">{{ sc.command }}</div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button
+                        @click="handleRunScript(sc)"
+                        class="oil-btn px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-emerald-600 dark:bg-emerald-600 dark:hover:bg-emerald-500 text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        运行
+                      </button>
+                      <button
+                        @click="removeProjectScript(sc.id)"
+                        class="oil-btn px-2 py-1 rounded-lg text-zinc-500 hover:text-rose-600 text-[11px] cursor-pointer"
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-            <textarea
-              v-model="memoText"
-              @blur="saveMemo"
-              rows="8"
-              placeholder="在此随手记录本地登录账号密码、开发调试技巧或 Swagger 地址...&#10;如: 管理员 admin / 123456&#10;Swagger: /swagger-ui.html"
-              class="w-full bg-white dark:bg-zinc-800/80 font-sans text-xs text-zinc-800 dark:text-zinc-100 p-3 rounded-xl border border-amber-200 dark:border-amber-800 focus:outline-none focus:border-amber-400 dark:focus:border-amber-600 leading-relaxed resize-y placeholder-zinc-400 dark:placeholder-zinc-500"
-            ></textarea>
-            <div class="flex items-center justify-between text-[10px] text-amber-800/70 dark:text-amber-300/70">
-              <span>失去焦点自动持久化保存到项目配置中</span>
-              <button @click="saveMemo" class="font-medium hover:text-amber-950 dark:hover:text-amber-100 underline cursor-pointer">立即保存</button>
+
+            <!-- 3. Databases (only shown when DB services detected) -->
+            <div v-if="dbServices.length > 0" class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-zinc-50/70 dark:bg-zinc-900/50">
+              <button
+                @click="toggleSection('db')"
+                class="oil-btn w-full px-3.5 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <Database :size="14" class="text-sky-600 dark:text-sky-400 shrink-0" />
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-zinc-800 dark:text-zinc-100">数据库管理</div>
+                    <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">{{ dbServices.length }} 个服务 · 连接 / 备份 / 恢复</div>
+                  </div>
+                </div>
+                <ChevronDown :size="14" class="text-zinc-400 shrink-0 transition-transform duration-150" :class="openSection === 'db' ? 'rotate-180' : ''" />
+              </button>
+              <div v-if="openSection === 'db'" class="px-3.5 pb-3.5 pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80">
+                <DatabaseTab
+                  :key="project.id"
+                  :compose-path="project.composePath"
+                  :db-services="dbServices"
+                  :detected-web-admin="detectedWebAdmin"
+                  :opening-db-terminal="openingDbTerminal"
+                  :restoring-db="restoringDb"
+                  :dumping-db="dumpingDb"
+                  :show-db-passwords="showDbPasswords"
+                  :copied-field="copiedField"
+                  @open-web-admin="openWebAdmin"
+                  @open-db-client="openDbClient"
+                  @open-db-terminal="handleOpenDbTerminal"
+                  @restore-db="handleRestoreDatabase"
+                  @dump-db="handleDumpDatabase"
+                  @restore-backup-file="handleRestoreBackupFile"
+                  @toggle-password="toggleDbPassword"
+                  @copy-text="copyText"
+                />
+              </div>
+            </div>
+
+            <!-- 4. Docker Maintenance (only shown when composePath exists) -->
+            <div v-if="project.composePath" class="rounded-2xl border border-zinc-200/80 dark:border-zinc-800 overflow-hidden bg-zinc-50/70 dark:bg-zinc-900/50">
+              <button
+                @click="toggleSection('docker')"
+                class="oil-btn w-full px-3.5 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-zinc-100/70 dark:hover:bg-zinc-800/50"
+              >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <Box :size="14" class="text-amber-600 dark:text-amber-400 shrink-0" />
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-zinc-800 dark:text-zinc-100">Docker 容器维护</div>
+                    <div class="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">资源监控 / 强制重建 / 拉取镜像 / 配置覆写</div>
+                  </div>
+                </div>
+                <ChevronDown :size="14" class="text-zinc-400 shrink-0 transition-transform duration-150" :class="openSection === 'docker' ? 'rotate-180' : ''" />
+              </button>
+              <div v-if="openSection === 'docker'" class="px-3.5 pb-3.5 pt-2.5 border-t border-zinc-200/70 dark:border-zinc-800/80 space-y-3">
+                <div v-if="project.composeOverrides && project.composeOverrides.length > 0" class="flex items-center justify-between gap-2 text-xs">
+                  <span class="text-zinc-600 dark:text-zinc-400 text-[11px] font-medium">Compose 覆写文件</span>
+                  <select
+                    :value="project.composeOverride || ''"
+                    @change="updateOverrideFile($event.target.value)"
+                    class="px-2.5 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono text-zinc-800 dark:text-zinc-200"
+                  >
+                    <option value="">仅默认 Compose 文件</option>
+                    <option v-for="ov in project.composeOverrides" :key="ov" :value="ov">叠加 {{ ov }}</option>
+                  </select>
+                </div>
+
+                <ResourceMetricsDrawer
+                  :show="true"
+                  :embedded="true"
+                  :project-stats="projectStats"
+                  :loading="loadingStats"
+                  @close="openSection = ''"
+                  @refresh="fetchProjectStats"
+                  @exec-container="handleExecContainer"
+                />
+
+                <DevOpsDrawer
+                  :show="true"
+                  :embedded="true"
+                  :operating="operating"
+                  :compose-path="project.composePath"
+                  @close="openSection = ''"
+                  @rebuild="handleRebuild"
+                  @pull="handlePull"
+                  @reset-volumes="handleResetVolumes"
+                />
+              </div>
             </div>
           </div>
-        </template>
-
-        <!-- Tab 5: DevOps & Resource Telemetry -->
-        <template v-else-if="activeTab === 'devops'">
-          <div class="space-y-3.5">
-            <!-- Resource Metrics Breakdown -->
-            <ResourceMetricsDrawer
-              :show="true"
-              :project-stats="projectStats"
-              :loading="loadingStats"
-              @close="activeTab = 'services'"
-              @refresh="fetchProjectStats"
-              @exec-container="handleExecContainer"
-            />
-
-            <!-- DevOps Rebuild, Pull & Reset Volumes -->
-            <DevOpsDrawer
-              :show="true"
-              :operating="operating"
-              @close="activeTab = 'services'"
-              @rebuild="handleRebuild"
-              @pull="handlePull"
-              @reset-volumes="handleResetVolumes"
-            />
-          </div>
-        </template>
+        </div>
       </div>
 
-      <!-- Pinned Bottom Utility Bar: Close & Unregister Project -->
-      <div class="shrink-0 pt-3 mt-1 border-t border-zinc-100 dark:border-zinc-800 text-[11px] text-zinc-400 flex items-center justify-between">
-        <span>快捷提示: 按 ESC 键关闭</span>
+      <!-- Fixed Modal Footer (Always in Viewport) -->
+      <div class="shrink-0 pt-3 mt-2 border-t border-zinc-200/70 dark:border-zinc-800 text-[11px] text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
+        <span>按 Esc 键关闭弹窗</span>
         <button
-          @click="$emit('remove-project', project.id)"
-          class="text-zinc-400 hover:text-red-600 transition-colors flex items-center space-x-1 cursor-pointer"
-          title="仅从工作台移除图标，不会删除本地任何源码"
+          @click="handleRemoveClick"
+          :class="confirmRemove ? 'text-rose-600 dark:text-rose-400 font-semibold' : 'text-zinc-500 dark:text-zinc-400 hover:text-rose-600 dark:hover:text-rose-400'"
+          class="oil-btn flex items-center gap-1 cursor-pointer"
+          title="仅从列表移除，不会删除本地源码"
         >
-          <span>🗑️</span>
-          <span>从工作台移除</span>
+          <Trash2 :size="12" />
+          <span>{{ confirmRemove ? '再次点击确认移除' : '从工作台移除' }}</span>
         </button>
       </div>
     </div>
 
-    <!-- Custom Icon Picker Modal -->
-    <IconPickerModal
-      v-if="showIconPicker"
-      :project="project"
-      @close="showIconPicker = false"
-      @save="handleSaveIcon"
-    />
+    <Transition name="oil-modal">
+      <IconPickerModal
+        v-if="showIconPicker"
+        :project="project"
+        @close="showIconPicker = false"
+        @save="handleSaveIcon"
+      />
+    </Transition>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick, onMounted } from 'vue';
+import LocalLaunchSettings from './LocalLaunchSettings.vue';
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
+import {
+  X,
+  Camera,
+  Pencil,
+  GitBranch,
+  Globe,
+  Square,
+  RotateCw,
+  Rocket,
+  Hammer,
+  AlertTriangle,
+  Terminal,
+  Folder,
+  Code2,
+  Pin,
+  Trash2,
+  FolderSearch,
+  Loader2,
+  ScrollText,
+  Sliders,
+  ChevronDown,
+  FileSliders,
+  TerminalSquare,
+  Database,
+  Box,
+  Copy,
+  Check
+} from 'lucide-vue-next';
 import IconPickerModal from './IconPickerModal.vue';
 import TechIcon from './TechIcon.vue';
+import DatabaseTab from './detail/DatabaseTab.vue';
 import LogsDrawer from './detail/LogsDrawer.vue';
 import EnvEditorDrawer from './detail/EnvEditorDrawer.vue';
 import ResourceMetricsDrawer from './detail/ResourceMetricsDrawer.vue';
 import DevOpsDrawer from './detail/DevOpsDrawer.vue';
 import { getTechGradient } from '../utils/techPresets.js';
 import { detectDatabaseService } from '../utils/databaseHelper.js';
+import { isContainerRunning, maskUriPassword } from '../utils/runtimeUtils.js';
 
 const props = defineProps({
-  project: {
-    type: Object,
-    default: null
-  },
-  conflictInfo: {
-    type: Object,
-    default: null
-  },
-  conflictsList: {
-    type: Array,
-    default: () => []
-  },
-  startingText: {
-    type: String,
-    default: '正在启动并探活中...'
-  }
+  project: { type: Object, default: null },
+  conflictInfo: { type: Object, default: null },
+  conflictsList: { type: Array, default: () => [] },
+  startingText: { type: String, default: '正在启动...' },
+  isStopping: { type: Boolean, default: false },
+  initialTab: { type: String, default: 'run' },
+  initialLogService: { type: String, default: '' },
+  lastStartError: { type: String, default: '' }
+});
+
+const emit = defineEmits([
+  'close',
+  'start-project',
+  'rebuild-start',
+  'stop-project',
+  'restart-project',
+  'remove-project',
+  'open-browser',
+  'open-editor',
+  'open-terminal',
+  'show-finder',
+  'toggle-pin',
+  'kill-conflict-process',
+  'update-url',
+  'update-icon',
+  'update-tags',
+  'update-scripts',
+  'update-config',
+  'relocate-project',
+  'refresh-projects',
+  'notify'
+]);
+
+const tabs = [
+  { id: 'run', label: '运行', icon: ScrollText },
+  { id: 'settings', label: '设置', icon: Sliders }
+];
+
+const activeTab = ref('run');
+const showLogs = ref(false);
+const activeTabIndex = computed(() => {
+  const idx = tabs.findIndex((t) => t.id === activeTab.value);
+  return idx >= 0 ? idx : 0;
 });
 
 const preferredEditor = ref('code');
-const editorMap = {
-  code: { id: 'code', name: 'VS Code', icon: '💻' },
-  cursor: { id: 'cursor', name: 'Cursor', icon: '✨' },
-  idea: { id: 'idea', name: 'IntelliJ', icon: '💡' },
-  webstorm: { id: 'webstorm', name: 'WebStorm', icon: '⚡' },
-  zed: { id: 'zed', name: 'Zed', icon: '⚡' }
+const editorNames = {
+  code: 'VS Code',
+  cursor: 'Cursor',
+  idea: 'IntelliJ',
+  webstorm: 'WebStorm',
+  zed: 'Zed'
 };
+const currentEditorName = computed(() => editorNames[preferredEditor.value] || 'VS Code');
 
-const currentEditorInfo = computed(() => {
-  return editorMap[preferredEditor.value] || editorMap.code;
+const effectiveTech = computed(() => props.project?.customTech || props.project?.tech || 'Docker');
+const isAppProject = computed(() => props.project?.projectType === 'app' || Boolean(props.project?.appPath));
+const isNativeAppIcon = computed(() => Boolean(props.project?.customIcon) && !props.project?.customBgGradient);
+const displayGradient = computed(() => {
+  if (props.project?.customBgGradient) return props.project.customBgGradient;
+  if (isNativeAppIcon.value) return 'transparent';
+  return getTechGradient(effectiveTech.value);
 });
+const effectiveMode = computed(() => props.project?.launchMode || (props.project?.composePath ? 'docker' : 'local'));
+const isDevGroup = computed(() => effectiveMode.value === 'local' || effectiveMode.value === 'hybrid');
+const quickDevPresets = [
+  'python3 -m http.server 3000',
+  'npm run dev',
+  'pnpm dev',
+  'python3 app.py'
+];
+const isRunningDev = computed(() => Boolean(props.project?.devPid) || props.project?.devStatus === 'running');
+const hasRunningContainer = computed(() => (props.project?.containers || []).some(isContainerRunning));
+const modeMismatchReason = computed(() => {
+  if (!props.project || props.project.status !== 'running' || props.isStopping) return '';
+  if (isDevGroup.value && !isRunningDev.value && hasRunningContainer.value) {
+    return '当前仍在运行成品容器';
+  }
+  if (!isDevGroup.value && isRunningDev.value) {
+    return '当前仍在运行开发进程';
+  }
+  return '';
+});
+const hasContainerDeps = computed(() => dbServices.value.length > 0 || serviceList.value.length > 1);
+const depServiceHint = computed(() =>
+  dbServices.value.length > 0
+    ? dbServices.value.map((d) => d.name).join(', ')
+    : `${serviceList.value.length} 个服务`
+);
+const suggestedDevScripts = computed(() => {
+  const all = Array.isArray(props.project?.detectedScripts) ? props.project.detectedScripts : [];
+  const devLike = all.filter((sc) => /^(dev|serve|start|preview|watch|web|app|client|server)/i.test(sc.name || ''));
+  return (devLike.length > 0 ? devLike : all).slice(0, 4);
+});
+const dirOrCompose = computed(() => props.project?.projectDir || props.project?.composePath || '');
+const projectForEnv = computed(() => ({
+  ...props.project,
+  composePath: props.project?.composePath || props.project?.projectDir || ''
+}));
 
 const effectiveConflicts = computed(() => {
   if (Array.isArray(props.conflictsList) && props.conflictsList.length > 0) {
     return props.conflictsList;
   }
   if (props.conflictInfo && props.conflictInfo.occupied) {
-    return [{
-      port: props.project?.frontendPort,
-      pid: props.conflictInfo.pid,
-      details: props.conflictInfo.details
-    }];
+    return [
+      {
+        port: props.project?.frontendPort,
+        pid: props.conflictInfo.pid,
+        details: props.conflictInfo.details
+      }
+    ];
   }
   return [];
 });
@@ -936,35 +1021,11 @@ onMounted(async () => {
   if (window.electronAPI?.getSettings) {
     try {
       const s = await window.electronAPI.getSettings();
-      if (s?.preferredEditor) {
-        preferredEditor.value = s.preferredEditor;
-      }
+      if (s?.preferredEditor) preferredEditor.value = s.preferredEditor;
     } catch {}
   }
 });
 
-const emit = defineEmits([
-  'close',
-  'start-project',
-  'stop-project',
-  'restart-project',
-  'remove-project',
-  'open-browser',
-  'open-editor',
-  'open-terminal',
-  'show-finder',
-  'kill-conflict-process',
-  'update-url',
-  'update-icon',
-  'update-memo',
-  'update-tags',
-  'notify'
-]);
-
-// Segmented Navigation Tab: 'services' | 'logs' | 'env' | 'memo' | 'devops'
-const activeTab = ref('services');
-
-// Inline Name Editing
 const isEditingName = ref(false);
 const editedName = ref('');
 const nameInputRef = ref(null);
@@ -983,15 +1044,10 @@ async function saveProjectName() {
   const newName = editedName.value.trim();
   isEditingName.value = false;
   if (newName && newName !== props.project?.name) {
-    props.project.name = newName;
-    if (window.electronAPI?.updateProject) {
-      await window.electronAPI.updateProject(props.project.id, { name: newName });
-    }
-    emit('notify', { icon: '✏️', msg: `项目名称已修改为: ${newName}` });
+    emit('update-config', { id: props.project.id, updates: { name: newName } });
   }
 }
 
-// Inline Description Editing
 const isEditingDesc = ref(false);
 const editedDesc = ref('');
 const descInputRef = ref(null);
@@ -1010,141 +1066,176 @@ async function saveProjectDesc() {
   const newDesc = editedDesc.value.trim();
   isEditingDesc.value = false;
   if (newDesc !== props.project?.description) {
-    props.project.description = newDesc;
-    if (window.electronAPI?.updateProject) {
-      await window.electronAPI.updateProject(props.project.id, { description: newDesc });
-    }
-    emit('notify', { icon: '✏️', msg: '项目描述已更新' });
+    emit('update-config', { id: props.project.id, updates: { description: newDesc } });
   }
 }
 
-// Tags Popover
-const showTagsPopover = ref(false);
+const draftDevCommand = ref('');
+const editingCommand = ref(false);
+const openSection = ref('');
+
+function selectModeGroup(group) {
+  if (!props.project) return;
+  if (group === 'dev' && !isDevGroup.value) {
+    emit('update-config', { id: props.project.id, updates: { launchMode: 'local' } });
+  } else if (group === 'docker' && isDevGroup.value) {
+    emit('update-config', { id: props.project.id, updates: { launchMode: 'docker' } });
+  }
+}
+
+function toggleContainerDeps(event) {
+  if (!props.project) return;
+  const checked = Boolean(event?.target?.checked);
+  emit('update-config', { id: props.project.id, updates: { launchMode: checked ? 'hybrid' : 'local' } });
+}
+
+function toggleSection(name) {
+  openSection.value = openSection.value === name ? '' : name;
+  if (openSection.value === 'docker' && props.project?.status === 'running' && props.project?.composePath) {
+    fetchProjectStats();
+  }
+}
+
+function saveDevCommand() {
+  if (!props.project) return;
+  const cmd = draftDevCommand.value.trim();
+  emit('update-config', { id: props.project.id, updates: { devCommand: cmd } });
+  if (cmd) editingCommand.value = false;
+}
+
+function applyDetectedScript(cmd) {
+  draftDevCommand.value = cmd;
+  saveDevCommand();
+}
+
+function updateOverrideFile(fileName) {
+  if (!props.project) return;
+  emit('update-config', { id: props.project.id, updates: { composeOverride: fileName } });
+}
+
 const newTagInput = ref('');
 const currentTags = computed(() => props.project?.tags || []);
 
-function updateProjectTags(tags) {
-  if (!props.project) return;
-  emit('update-tags', { id: props.project.id, tags });
-}
-
 function removeTag(tag) {
-  const tags = currentTags.value.filter((t) => t !== tag);
-  updateProjectTags(tags);
+  if (!props.project) return;
+  emit('update-tags', { id: props.project.id, tags: currentTags.value.filter((t) => t !== tag) });
 }
 
 function addCustomTag() {
+  if (!props.project) return;
   const val = newTagInput.value.trim().replace(/^#+/, '');
   if (!val) return;
   if (!currentTags.value.includes(val)) {
-    updateProjectTags([...currentTags.value, val]);
+    emit('update-tags', { id: props.project.id, tags: [...currentTags.value, val] });
   }
   newTagInput.value = '';
 }
 
-const customUrl = ref('');
-const memoText = ref('');
-const copiedMemo = ref(false);
-const operating = ref(false);
-const startingMiddleware = ref(false);
-const operatingServices = ref({});
+const showAddScript = ref(false);
+const draftScript = ref({ name: '', command: '' });
 
+function addProjectScript() {
+  if (!props.project) return;
+  const name = draftScript.value.name.trim();
+  const command = draftScript.value.command.trim();
+  if (!name || !command) return;
+  const list = Array.isArray(props.project.scripts) ? props.project.scripts : [];
+  const next = [...list, { id: `sc_${Date.now().toString(36)}`, name, command, target: 'host', service: '' }];
+  emit('update-scripts', { id: props.project.id, scripts: next });
+  draftScript.value = { name: '', command: '' };
+  showAddScript.value = false;
+}
+
+function removeProjectScript(id) {
+  if (!props.project) return;
+  const list = Array.isArray(props.project.scripts) ? props.project.scripts : [];
+  emit('update-scripts', { id: props.project.id, scripts: list.filter((s) => s.id !== id) });
+}
+
+async function handleRunScript(script) {
+  const composePath = props.project?.composePath || '';
+  const projectDir = props.project?.projectDir || '';
+  if (!script?.command || (!composePath && !projectDir) || !window.electronAPI?.runProjectScript) return;
+  try {
+    const res = await window.electronAPI.runProjectScript({
+      composePath,
+      projectDir,
+      command: script.command,
+      target: script.target || 'host',
+      service: script.service || ''
+    });
+    if (res?.success) {
+      emit('notify', { icon: '⚡', msg: `已在终端执行脚本：${script.name}` });
+    } else {
+      emit('notify', { icon: '⚠️', msg: `执行失败：${res?.error || '未知错误'}` });
+    }
+  } catch (err) {
+    emit('notify', { icon: '⚠️', msg: `执行异常：${err.message}` });
+  }
+}
+
+const customUrl = ref('');
+const editingUrl = ref(false);
+const displayEntryUrl = computed(
+  () => customUrl.value || props.project?.frontendUrl || `http://localhost:${props.project?.frontendPort || 3000}`
+);
+const operating = ref(false);
+const operatingServices = ref({});
 const pinging = ref(false);
 const pingResult = ref(null);
-const servicePings = ref({});
-const copiedUri = ref('');
-
 const projectStats = ref(null);
 const loadingStats = ref(false);
+const dumpingDb = ref('');
+const restoringDb = ref('');
+const openingDbTerminal = ref('');
+const showDbPasswords = ref({});
+const copiedField = ref('');
+const showIconPicker = ref(false);
+
+const confirmRemove = ref(false);
+let removeTimer = null;
+
+function handleRemoveClick() {
+  if (!props.project) return;
+  if (confirmRemove.value) {
+    if (removeTimer) clearTimeout(removeTimer);
+    confirmRemove.value = false;
+    emit('remove-project', props.project.id);
+  } else {
+    confirmRemove.value = true;
+    removeTimer = setTimeout(() => {
+      confirmRemove.value = false;
+    }, 3000);
+  }
+}
+
+onUnmounted(() => {
+  if (removeTimer) clearTimeout(removeTimer);
+});
 
 function switchUrlMode(mode) {
   if (!props.project) return;
   if (mode === 'orb' && props.project.orbLocalUrl) {
     customUrl.value = props.project.orbLocalUrl;
   } else {
-    customUrl.value = `http://localhost:${props.project.frontendPort || 8080}`;
+    customUrl.value = `http://localhost:${props.project.frontendPort || 3000}`;
   }
   saveUrl();
 }
 
-async function handleServiceAction(serviceName, action) {
-  if (!props.project?.composePath || operatingServices.value[serviceName] || !window.electronAPI) return;
-  operatingServices.value = { ...operatingServices.value, [serviceName]: action };
-
-  const actionMap = {
-    start: { fn: window.electronAPI.startService, text: '启动' },
-    stop: { fn: window.electronAPI.stopService, text: '停止' },
-    restart: { fn: window.electronAPI.restartService, text: '重启' }
-  };
-
-  const target = actionMap[action];
-  if (!target || !target.fn) {
-    operatingServices.value = { ...operatingServices.value, [serviceName]: false };
-    return;
-  }
-
-  emit('notify', { icon: '⚙️', msg: `正在${target.text}微服务 [${serviceName}]...` });
-  try {
-    const res = await target.fn(props.project.composePath, serviceName);
-    if (res.success) {
-      emit('notify', { icon: '✨', msg: `微服务 [${serviceName}] ${target.text}完成！` });
-      fetchProjectStats();
-    } else {
-      emit('notify', { icon: '❌', msg: `${target.text}微服务 [${serviceName}] 失败: ${res.error}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '❌', msg: `${target.text}微服务异常: ${err.message}` });
-  } finally {
-    operatingServices.value = { ...operatingServices.value, [serviceName]: false };
+function saveUrl() {
+  if (customUrl.value && props.project) {
+    emit('update-url', { id: props.project.id, url: customUrl.value });
+    editingUrl.value = false;
   }
 }
 
-async function handleStartMiddleware() {
-  if (!props.project?.composePath || !window.electronAPI?.startMiddlewareServices || startingMiddleware.value) return;
-  startingMiddleware.value = true;
-  emit('notify', { icon: '⚡', msg: '正在单独拉起数据库与基础中间件...' });
-  try {
-    const res = await window.electronAPI.startMiddlewareServices(props.project.composePath);
-    if (res.success) {
-      emit('notify', { icon: '✨', msg: `基础中间件启动成功: ${res.startedServices?.join(', ') || '已启动'}` });
-      fetchProjectStats();
-    } else {
-      emit('notify', { icon: '❌', msg: `启动基础中间件失败: ${res.error}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '❌', msg: `启动中间件异常: ${err.message}` });
-  } finally {
-    startingMiddleware.value = false;
-  }
-}
-
-function saveMemo() {
-  if (!props.project) return;
-  emit('update-memo', { id: props.project.id, memo: memoText.value });
-}
-
-function copyMemo() {
-  if (!memoText.value) return;
-  navigator.clipboard.writeText(memoText.value);
-  copiedMemo.value = true;
-  emit('notify', { icon: '📋', msg: '工程便签已复制到剪贴板' });
-  setTimeout(() => {
-    copiedMemo.value = false;
-  }, 1800);
-}
-
-async function handlePingRoute(url = null) {
-  const target = url || customUrl.value;
-  if (!target || !window.electronAPI?.pingRoute) return;
+async function handlePingRoute() {
+  if (!customUrl.value || !window.electronAPI?.pingRoute) return;
   pinging.value = true;
   try {
-    const res = await window.electronAPI.pingRoute(target);
+    const res = await window.electronAPI.pingRoute(customUrl.value);
     pingResult.value = res;
-    if (res.ok) {
-      emit('notify', { icon: '⚡', msg: `服务探活成功 (${res.statusCode || 'TCP Ready'}, 耗时 ${res.latencyMs}ms)` });
-    } else {
-      emit('notify', { icon: '⚠️', msg: `服务探活未就绪: ${res.error || '连接被拒绝'}` });
-    }
   } catch (err) {
     pingResult.value = { ok: false, error: err.message, latencyMs: 0 };
   } finally {
@@ -1152,44 +1243,42 @@ async function handlePingRoute(url = null) {
   }
 }
 
-async function pingMicroservice(port) {
-  if (!port || !window.electronAPI?.pingRoute) return;
-  const target = `http://localhost:${port}`;
+async function handleServiceAction(serviceName, action) {
+  if (!props.project?.composePath || operatingServices.value[serviceName] || !window.electronAPI) return;
+  operatingServices.value = { ...operatingServices.value, [serviceName]: action };
+  const fn = action === 'start' ? window.electronAPI.startService : window.electronAPI.stopService;
   try {
-    const res = await window.electronAPI.pingRoute(target);
-    servicePings.value = {
-      ...servicePings.value,
-      [port]: res
-    };
-    if (res.ok) {
-      emit('notify', { icon: '⚡', msg: `微服务 :${port} 连通良好 (${res.latencyMs}ms)` });
+    const res = await fn?.(props.project.composePath, serviceName);
+    if (res?.success) {
+      emit('notify', { icon: '✨', msg: `服务 [${serviceName}] 操作完成` });
+      emit('refresh-projects');
+      fetchProjectStats();
     } else {
-      emit('notify', { icon: '⚠️', msg: `微服务 :${port} 未连通: ${res.error}` });
+      emit('notify', { icon: '⚠️', msg: res?.error || '操作失败' });
     }
-  } catch (err) {
-    servicePings.value = {
-      ...servicePings.value,
-      [port]: { ok: false, error: err.message }
-    };
+  } finally {
+    operatingServices.value = { ...operatingServices.value, [serviceName]: false };
   }
 }
 
 async function handleRebuild() {
   if (!props.project?.composePath || !window.electronAPI?.rebuildProject || operating.value) return;
   operating.value = true;
-  emit('notify', { icon: '🔨', msg: '正在重新构建容器镜像 (up -d --build)...' });
-  activeTab.value = 'logs';
+  activeTab.value = 'run';
+  showLogs.value = true;
+  emit('notify', { icon: '🔨', msg: '正在流式构建最新镜像并重启...' });
   try {
-    const res = await window.electronAPI.rebuildProject(props.project.composePath);
-    if (res.success) {
-      emit('notify', { icon: '✨', msg: '项目重新构建并启动成功！' });
-      fetchProjectStats();
-      handlePingRoute();
+    const res = await window.electronAPI.rebuildProject({
+      id: props.project.id,
+      composePath: props.project.composePath,
+      overrideFile: props.project.composeOverride || ''
+    });
+    if (res?.success) {
+      emit('notify', { icon: '✨', msg: '镜像构建并启动成功' });
+      emit('refresh-projects');
     } else {
-      emit('notify', { icon: '❌', msg: `重新构建失败: ${res.error}` });
+      emit('notify', { icon: '⚠️', msg: `构建失败：${res?.error || '未知错误'}` });
     }
-  } catch (err) {
-    emit('notify', { icon: '❌', msg: `重新构建异常: ${err.message}` });
   } finally {
     operating.value = false;
   }
@@ -1198,17 +1287,10 @@ async function handleRebuild() {
 async function handlePull() {
   if (!props.project?.composePath || !window.electronAPI?.pullProject || operating.value) return;
   operating.value = true;
-  emit('notify', { icon: '⬇️', msg: '正在拉取微服务最新镜像 (pull)...' });
-  activeTab.value = 'logs';
+  emit('notify', { icon: '⬇️', msg: '正在拉取最新基础镜像...' });
   try {
     const res = await window.electronAPI.pullProject(props.project.composePath);
-    if (res.success) {
-      emit('notify', { icon: '✨', msg: '微服务基础镜像已更新完成！' });
-    } else {
-      emit('notify', { icon: '❌', msg: `拉取镜像失败: ${res.error}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '❌', msg: `拉取镜像异常: ${err.message}` });
+    emit('notify', res?.success ? { icon: '✨', msg: '镜像拉取完成' } : { icon: '⚠️', msg: res?.error || '拉取失败' });
   } finally {
     operating.value = false;
   }
@@ -1217,165 +1299,19 @@ async function handlePull() {
 async function handleResetVolumes() {
   if (!props.project?.composePath || !window.electronAPI?.resetProjectVolumes || operating.value) return;
   operating.value = true;
-  emit('notify', { icon: '🧹', msg: '正在清理数据卷并重新初始化容器...' });
-  activeTab.value = 'logs';
+  activeTab.value = 'run';
   try {
     const res = await window.electronAPI.resetProjectVolumes(props.project.composePath);
-    if (res.success) {
-      emit('notify', { icon: '✨', msg: '数据卷已重置，容器已全新就绪！' });
-      fetchProjectStats();
-      handlePingRoute();
+    if (res?.success) {
+      emit('notify', { icon: '✨', msg: '数据卷已重置并重新启动' });
+      emit('refresh-projects');
     } else {
-      emit('notify', { icon: '❌', msg: `重置数据卷失败: ${res.error}` });
+      emit('notify', { icon: '⚠️', msg: res?.error || '重置失败' });
     }
-  } catch (err) {
-    emit('notify', { icon: '❌', msg: `重置数据卷异常: ${err.message}` });
   } finally {
     operating.value = false;
   }
 }
-
-async function openDbClient(db) {
-  if (!db || !window.electronAPI) return;
-  const uri = db.uri;
-
-  emit('notify', { icon: '🔗', msg: '正在唤起系统关联的数据库客户端 (如 TablePlus / Navicat / DBeaver)...' });
-
-  // Auto wake database container if project is stopped
-  if (props.project?.status !== 'running' && props.project?.composePath && window.electronAPI.startService) {
-    emit('notify', { icon: '⏳', msg: `正在唤醒数据库微服务 [${db.name}]...` });
-    try {
-      await window.electronAPI.startService(props.project.composePath, db.name);
-      await new Promise((r) => setTimeout(r, 1500));
-      emit('notify', { icon: '⚡', msg: '已自动唤醒数据库容器并调起客户端' });
-    } catch (err) {
-      console.warn('Auto start db service error:', err);
-    }
-  }
-
-  if (window.electronAPI.openDatabaseClient) {
-    const res = await window.electronAPI.openDatabaseClient(uri);
-    if (res.success) {
-      emit('notify', { icon: '🔗', msg: `已唤起数据库客户端: ${uri}` });
-    } else {
-      copyDbUri(uri);
-      emit('notify', { icon: '📋', msg: '未检测到关联客户端，已复制连接串至剪贴板' });
-    }
-  }
-}
-
-const dumpingDb = ref('');
-const restoringDb = ref('');
-const openingDbTerminal = ref('');
-const showDbPasswords = ref({});
-const copiedField = ref('');
-
-function toggleDbPassword(dbName) {
-  showDbPasswords.value[dbName] = !showDbPasswords.value[dbName];
-}
-
-function getDisplayUri(db) {
-  if (!db?.uri) return '';
-  if (showDbPasswords.value[db.name]) {
-    return db.uri;
-  }
-  return db.uri.replace(/:([^@/:]+)@/, ':••••••@');
-}
-
-function copyText(text, fieldKey, label) {
-  if (!text) return;
-  navigator.clipboard.writeText(text);
-  copiedField.value = fieldKey;
-  emit('notify', { icon: '📋', msg: `已复制${label}: ${text}` });
-  setTimeout(() => {
-    if (copiedField.value === fieldKey) {
-      copiedField.value = '';
-    }
-  }, 2000);
-}
-
-async function handleDumpDatabase(db) {
-  if (!db || !window.electronAPI?.dumpDatabase || !props.project?.composePath) return;
-  dumpingDb.value = db.name;
-  emit('notify', { icon: '⏳', msg: `正在转储数据库 [${db.name}] SQL 备份...` });
-  try {
-    const res = await window.electronAPI.dumpDatabase({
-      composePath: props.project.composePath,
-      serviceName: db.name,
-      dbType: db.type || 'postgres',
-      dbConfig: {
-        user: db.user,
-        password: db.password,
-        db: db.database || db.db
-      }
-    });
-    if (res && res.success) {
-      emit('notify', { icon: '💾', msg: `已转储 SQL: ${res.fileName}，已在访达中定位` });
-    } else {
-      emit('notify', { icon: '⚠️', msg: `SQL 转储失败: ${res?.error || '未知错误'}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '⚠️', msg: `转储异常: ${err.message}` });
-  } finally {
-    dumpingDb.value = '';
-  }
-}
-const handleDumpDb = handleDumpDatabase;
-
-async function handleRestoreDatabase(db) {
-  if (!db || !window.electronAPI?.restoreDatabase || !props.project?.composePath) return;
-  restoringDb.value = db.name;
-  try {
-    const res = await window.electronAPI.restoreDatabase({
-      composePath: props.project.composePath,
-      serviceName: db.name,
-      dbType: db.type || 'postgres',
-      dbConfig: {
-        user: db.user,
-        password: db.password,
-        db: db.database || db.db
-      }
-    });
-    if (res?.canceled) return;
-    if (res && res.success) {
-      emit('notify', { icon: '📥', msg: `已成功还原 SQL 脚本至 [${db.name}] (${res.fileName || ''})` });
-    } else {
-      emit('notify', { icon: '⚠️', msg: `SQL 还原导入失败: ${res?.error || '未知错误'}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '⚠️', msg: `还原导入异常: ${err.message}` });
-  } finally {
-    restoringDb.value = '';
-  }
-}
-
-async function handleOpenDbTerminal(db) {
-  if (!db || !window.electronAPI?.execDbShell || !props.project?.composePath) return;
-  openingDbTerminal.value = db.name;
-  emit('notify', { icon: '⏳', msg: `正在连接数据库 [${db.name}] 交互终端...` });
-  try {
-    const res = await window.electronAPI.execDbShell({
-      composePath: props.project.composePath,
-      serviceName: db.name,
-      dbInfo: {
-        type: db.type,
-        user: db.user,
-        password: db.password,
-        database: db.database || db.db
-      }
-    });
-    if (res && res.success) {
-      emit('notify', { icon: '⚡', msg: `已在 ${res.terminal || '终端'} 打开 [${db.name}] 交互式命令行` });
-    } else {
-      emit('notify', { icon: '⚠️', msg: `打开 SQL 终端失败: ${res?.error || '未知错误'}` });
-    }
-  } catch (err) {
-    emit('notify', { icon: '⚠️', msg: `唤起终端异常: ${err.message}` });
-  } finally {
-    openingDbTerminal.value = '';
-  }
-}
-
 
 async function fetchProjectStats() {
   if (!props.project?.composePath || props.project?.status !== 'running' || !window.electronAPI?.getProjectResourceUsage) {
@@ -1385,11 +1321,7 @@ async function fetchProjectStats() {
   loadingStats.value = true;
   try {
     const res = await window.electronAPI.getProjectResourceUsage(props.project.composePath);
-    if (res && res.running) {
-      projectStats.value = res;
-    } else {
-      projectStats.value = null;
-    }
+    projectStats.value = res && res.running ? res : null;
   } catch {
     projectStats.value = null;
   } finally {
@@ -1399,39 +1331,132 @@ async function fetchProjectStats() {
 
 async function handleExecContainer(containerName) {
   if (!containerName || !window.electronAPI?.execContainer) return;
-  try {
-    await window.electronAPI.execContainer(containerName);
-    emit('notify', { icon: '⚡', msg: `已唤起终端并进入容器 [${containerName}]` });
-  } catch (err) {
-    emit('notify', { icon: '⚠️', msg: `打开容器终端失败: ${err.message}` });
+  await window.electronAPI.execContainer(containerName);
+}
+
+async function openDbClient(db) {
+  if (!db?.uri || !window.electronAPI) return;
+  if (window.electronAPI.openDatabaseClient) {
+    const res = await window.electronAPI.openDatabaseClient(db.uri);
+    if (!res?.success) {
+      navigator.clipboard.writeText(db.uri);
+      emit('notify', { icon: '📋', msg: '未检测到关联客户端，已复制连接串' });
+    }
   }
 }
 
-function copyDbUri(uri) {
-  if (!uri) return;
-  navigator.clipboard.writeText(uri);
-  copiedUri.value = uri;
-  emit('notify', { icon: '📋', msg: `已复制数据库连接串: ${uri}` });
+function toggleDbPassword(dbName) {
+  showDbPasswords.value[dbName] = !showDbPasswords.value[dbName];
+}
+
+function copyText(text, fieldKey, label) {
+  if (!text) return;
+  navigator.clipboard.writeText(text);
+  copiedField.value = fieldKey;
+  emit('notify', { icon: '📋', msg: fieldKey.startsWith('pass_') ? '已复制密码' : `已复制${label}: ${maskUriPassword(text)}` });
   setTimeout(() => {
-    if (copiedUri.value === uri) {
-      copiedUri.value = '';
-    }
-  }, 2000);
+    if (copiedField.value === fieldKey) copiedField.value = '';
+  }, 1800);
+}
+
+async function handleDumpDatabase(db) {
+  if (!db || !window.electronAPI?.dumpDatabase || !props.project?.composePath) return;
+  dumpingDb.value = db.name;
+  try {
+    const res = await window.electronAPI.dumpDatabase({
+      composePath: props.project.composePath,
+      serviceName: db.name,
+      dbType: db.type || 'postgres',
+      dbConfig: { user: db.user, password: db.password, db: db.database || db.db }
+    });
+    emit('notify', res?.success ? { icon: '💾', msg: `已备份：${res.fileName}` } : { icon: '⚠️', msg: res?.error || '备份失败' });
+  } finally {
+    dumpingDb.value = '';
+  }
+}
+
+async function handleRestoreDatabase(db) {
+  if (!db || !window.electronAPI?.restoreDatabase || !props.project?.composePath) return;
+  restoringDb.value = db.name;
+  try {
+    const res = await window.electronAPI.restoreDatabase({
+      composePath: props.project.composePath,
+      serviceName: db.name,
+      dbType: db.type || 'postgres',
+      dbConfig: { user: db.user, password: db.password, db: db.database || db.db }
+    });
+    if (res?.canceled) return;
+    emit('notify', res?.success ? { icon: '📥', msg: `已还原至 [${db.name}]` } : { icon: '⚠️', msg: res?.error || '还原失败' });
+  } finally {
+    restoringDb.value = '';
+  }
+}
+
+async function handleRestoreBackupFile({ db, filePath }) {
+  if (!db || !filePath || !window.electronAPI?.restoreDatabaseFromFile || !props.project?.composePath) return;
+  restoringDb.value = db.name;
+  try {
+    const res = await window.electronAPI.restoreDatabaseFromFile({
+      composePath: props.project.composePath,
+      serviceName: db.name,
+      dbType: db.type || 'postgres',
+      dbConfig: { user: db.user, password: db.password, db: db.database || db.db },
+      filePath
+    });
+    if (res?.canceled) return;
+    emit('notify', res?.success ? { icon: '📥', msg: `已回滚至 [${db.name}]` } : { icon: '⚠️', msg: res?.error || '回滚失败' });
+  } finally {
+    restoringDb.value = '';
+  }
+}
+
+async function handleOpenDbTerminal(db) {
+  if (!db || !window.electronAPI?.execDbShell || !props.project?.composePath) return;
+  openingDbTerminal.value = db.name;
+  try {
+    await window.electronAPI.execDbShell({
+      composePath: props.project.composePath,
+      serviceName: db.name,
+      dbInfo: { type: db.type, user: db.user, password: db.password, database: db.database || db.db }
+    });
+  } finally {
+    openingDbTerminal.value = '';
+  }
+}
+
+function handleSaveIcon(updates) {
+  emit('update-icon', { id: props.project.id, updates });
+  showIconPicker.value = false;
+}
+
+function mapLegacyTab(tabName) {
+  if (!tabName || tabName === 'run' || tabName === 'services' || tabName === 'logs') return 'run';
+  if (['settings', 'config', 'env', 'tools', 'database', 'devops', 'memo'].includes(tabName)) return 'settings';
+  return 'run';
 }
 
 watch(
-  () => props.project,
-  (newVal) => {
-    if (newVal) {
-      customUrl.value = newVal.frontendUrl || `http://localhost:${newVal.frontendPort || 8080}`;
-      memoText.value = newVal.memo || '';
+  [() => props.project?.id, () => props.initialTab],
+  ([newId, newTab], oldPair) => {
+    const oldId = Array.isArray(oldPair) ? oldPair[0] : undefined;
+    const oldTab = Array.isArray(oldPair) ? oldPair[1] : undefined;
+    if (!props.project) return;
+    if (newId !== oldId) {
+      activeTab.value = mapLegacyTab(newTab);
+      showLogs.value = newTab === 'logs' || Boolean(props.initialLogService);
+      customUrl.value = props.project.frontendUrl || `http://localhost:${props.project.frontendPort || 3000}`;
+      editingUrl.value = false;
+      draftDevCommand.value = props.project.devCommand || '';
+      editingCommand.value = !props.project.devCommand;
+      openSection.value = newTab === 'env' ? 'env' : '';
       pingResult.value = null;
-      servicePings.value = {};
-      if (newVal.status === 'running') {
-        fetchProjectStats();
-        handlePingRoute();
-      } else {
-        projectStats.value = null;
+      confirmRemove.value = false;
+      projectStats.value = null;
+    } else if (newTab && newTab !== oldTab) {
+      activeTab.value = mapLegacyTab(newTab);
+      if (newTab === 'env') openSection.value = 'env';
+      if (newTab === 'logs') {
+        showLogs.value = true;
       }
     }
   },
@@ -1439,40 +1464,23 @@ watch(
 );
 
 watch(
-  () => props.project?.status,
-  (status) => {
-    if (status === 'running') {
-      fetchProjectStats();
-      handlePingRoute();
-    } else {
-      projectStats.value = null;
+  () => props.project?.frontendUrl,
+  (val) => {
+    if (val && !editingUrl.value) {
+      customUrl.value = val;
     }
   }
 );
 
-function saveUrl() {
-  if (customUrl.value && props.project) {
-    emit('update-url', { id: props.project.id, url: customUrl.value });
-  }
-}
-
-const showIconPicker = ref(false);
-
-const effectiveTech = computed(() => {
-  return props.project?.customTech || props.project?.tech || 'Docker';
-});
-
-const displayGradient = computed(() => {
-  if (props.project?.customBgGradient) {
-    return props.project.customBgGradient;
-  }
-  return getTechGradient(effectiveTech.value);
-});
-
-function handleSaveIcon(updates) {
-  emit('update-icon', { id: props.project.id, updates });
-  showIconPicker.value = false;
-}
+watch(
+  () => props.lastStartError,
+  (val) => {
+    if (val && props.project?.status !== 'running') {
+      showLogs.value = true;
+    }
+  },
+  { immediate: true }
+);
 
 function extractHostPort(portsStr) {
   if (!portsStr) return null;
@@ -1480,55 +1488,56 @@ function extractHostPort(portsStr) {
   return match ? parseInt(match[1], 10) : null;
 }
 
-function setAsFrontend(port) {
-  customUrl.value = `http://localhost:${port}`;
-  saveUrl();
-}
-
 const serviceList = computed(() => {
   if (!props.project) return [];
+  const containers = Array.isArray(props.project.containers) ? props.project.containers : [];
+  const declaredServices = Array.isArray(props.project.services) ? props.project.services : [];
+  const parsedServices = Array.isArray(props.project.parsedServices) ? props.project.parsedServices : [];
+  const containerByService = new Map();
+  for (const c of containers) {
+    const key = c.service || c.name;
+    if (key && !containerByService.has(key)) containerByService.set(key, c);
+  }
+
   let raw = [];
-  if (props.project.containers && props.project.containers.length > 0) {
-    raw = props.project.containers.map((c) => ({
+  if (declaredServices.length > 0) {
+    const hasParsed = parsedServices.length > 0;
+    const seen = new Set();
+    raw = declaredServices.map((s, idx) => {
+      seen.add(s);
+      const matched = containerByService.get(s);
+      return {
+        name: s,
+        containerName: matched?.name || '',
+        ports: matched?.ports || (!hasParsed && idx === 0 ? `:${props.project.frontendPort}` : ''),
+        state: matched?.state || '',
+        status: matched?.status || '',
+        health: matched?.health || ''
+      };
+    });
+  } else if (containers.length > 0) {
+    raw = containers.map((c) => ({
       name: c.service || c.name,
+      containerName: c.name || '',
       ports: c.ports || '',
-      state: c.state || c.status || ''
+      state: c.state || '',
+      status: c.status || '',
+      health: c.health || ''
     }));
-  } else if (props.project.services && props.project.services.length > 0) {
-    const hasParsed = Array.isArray(props.project.parsedServices) && props.project.parsedServices.length > 0;
-    raw = props.project.services.map((s, idx) => ({
-      name: s,
-      ports: (!hasParsed && idx === 0) ? `:${props.project.frontendPort}` : '',
-      state: ''
-    }));
-  } else {
-    raw = [
-      { name: 'frontend', ports: `:${props.project.frontendPort}`, state: '' }
-    ];
   }
 
   const preParsedDbs = props.project.databases || [];
   const orbProj = props.project.orbProjectName || '';
-
   return raw.map((item) => {
-    const parsedMatch = (props.project.parsedServices || []).find((p) => p.name === item.name);
+    const parsedMatch = parsedServices.find((p) => p.name === item.name);
     const hostPort = extractHostPort(item.ports) || parsedMatch?.ports?.[0]?.host || null;
-    const isCurrentFrontend = hostPort && (
-      props.project.frontendPort === hostPort ||
-      (props.project.frontendUrl && props.project.frontendUrl.includes(`:${hostPort}`))
-    );
     const matchedDb = preParsedDbs.find((d) => d.service === item.name);
     const dbInfo = matchedDb || detectDatabaseService(item.name, hostPort || 0, '', orbProj);
-    const orbLocalUrl = parsedMatch?.orbLocalUrl || (orbProj ? `https://${item.name.toLowerCase()}.${orbProj}.orb.local` : null);
-    const isRunning = props.project.status === 'running' || (item.state && item.state.toLowerCase().includes('up'));
-
     return {
       ...item,
       hostPort,
-      isCurrentFrontend,
       dbInfo,
-      orbLocalUrl,
-      isRunning
+      isRunning: isContainerRunning(item)
     };
   });
 });
@@ -1537,31 +1546,13 @@ const detectedWebAdmin = computed(() => {
   const matchers = [
     { regex: /adminer/i, label: 'Adminer' },
     { regex: /pgadmin/i, label: 'pgAdmin' },
-    { regex: /phpmyadmin/i, label: 'phpMyAdmin' },
-    { regex: /redis-commander/i, label: 'Redis Commander' },
-    { regex: /mongo-express/i, label: 'Mongo Express' }
+    { regex: /phpmyadmin/i, label: 'phpMyAdmin' }
   ];
-
   for (const svc of serviceList.value) {
     const sName = (svc.name || '').toLowerCase();
     for (const m of matchers) {
-      if (m.regex.test(sName)) {
-        let url = '';
-        if (svc.hostPort) {
-          url = `http://localhost:${svc.hostPort}`;
-        } else if (svc.orbLocalUrl) {
-          url = svc.orbLocalUrl;
-        } else if (svc.ports) {
-          const p = extractHostPort(svc.ports);
-          if (p) url = `http://localhost:${p}`;
-        }
-        if (url) {
-          return {
-            name: svc.name,
-            label: m.label,
-            url
-          };
-        }
+      if (m.regex.test(sName) && svc.hostPort) {
+        return { name: svc.name, label: m.label, url: `http://localhost:${svc.hostPort}` };
       }
     }
   }
@@ -1570,57 +1561,16 @@ const detectedWebAdmin = computed(() => {
 
 function openWebAdmin(url) {
   if (!url) return;
-  if (window.electronAPI?.openUrl) {
-    window.electronAPI.openUrl(url);
-  } else {
-    window.open(url, '_blank');
-  }
+  window.electronAPI?.openUrl ? window.electronAPI.openUrl(url) : window.open(url, '_blank');
 }
 
 const dbServices = computed(() => {
   const orbProj = props.project?.orbProjectName || '';
   if (props.project?.databases && props.project.databases.length > 0) {
-    return props.project.databases.map((d) => {
-      let uri = d.uri;
-      let jdbcUrl = d.jdbcUrl || '';
-      let isOrbDirect = d.isOrbDirect;
-      if ((!d.port || d.isInternal) && orbProj && uri && uri.includes('localhost')) {
-        const host = `${d.service.toLowerCase()}.${orbProj.toLowerCase()}.orb.local`;
-        uri = uri.replace('localhost', host);
-        if (jdbcUrl && jdbcUrl.includes('localhost')) {
-          jdbcUrl = jdbcUrl.replace('localhost', host);
-        }
-        isOrbDirect = true;
-      }
-      return {
-        name: d.service,
-        ...d,
-        uri,
-        jdbcUrl,
-        isOrbDirect
-      };
-    });
+    return props.project.databases.map((d) => ({ name: d.service, ...d }));
   }
   return serviceList.value
-    .filter((s) => s.dbInfo && s.dbInfo.isDb)
-    .map((s) => ({
-      name: s.name,
-      ...s.dbInfo
-    }));
-});
-
-
-const hasMiddleware = computed(() => {
-  if (dbServices.value.length > 0) return true;
-  return serviceList.value.some((s) =>
-    s.dbInfo?.isDb ||
-    /db|redis|mysql|postgres|mongo|minio|cache/i.test(s.name)
-  );
-});
-
-watch(dbServices, (newList) => {
-  if (activeTab.value === 'database' && (!newList || newList.length === 0)) {
-    activeTab.value = 'services';
-  }
+    .filter((svc) => svc.dbInfo && svc.dbInfo.isDb)
+    .map((svc) => ({ name: svc.name, ...svc.dbInfo }));
 });
 </script>

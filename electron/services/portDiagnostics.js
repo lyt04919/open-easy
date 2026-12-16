@@ -1,25 +1,146 @@
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const HOME_DIR = os.homedir();
 const EXEC_ENV = {
   ...process.env,
   PATH: `/usr/sbin:/sbin:/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`
 };
+const MAX_BUFFER = 5 * 1024 * 1024;
+
+const PROTECTED_NAMES = new Set([
+  'sh',
+  'zsh',
+  'bash',
+  'fish',
+  'dash',
+  'csh',
+  'tcsh',
+  'ksh',
+  'launchd',
+  'login',
+  'loginwindow',
+  'systemd',
+  'init',
+  'windowserver',
+  'controlcenter',
+  'rapportd',
+  'sharingd',
+  'terminal',
+  'iterm',
+  'iterm2',
+  'warp',
+  'ghostty',
+  'alacritty',
+  'kitty',
+  'wezterm',
+  'tmux',
+  'screen',
+  'code',
+  'cursor',
+  'antigravity',
+  'windsurf',
+  'electron',
+  'idea',
+  'webstorm',
+  'pycharm',
+  'goland',
+  'zed',
+  'open-easy',
+  'orbstack',
+  'docker',
+  'com.docker',
+  'lima',
+  'colima'
+]);
+
+const PROTECTED_SUBSTRINGS = [
+  'orbstack',
+  'com.docker',
+  'code helper',
+  'cursor helper',
+  'antigravity',
+  'windsurf',
+  'open-easy',
+  '/system/',
+  '/usr/libexec/',
+  '/usr/sbin/',
+  'terminal.app',
+  'iterm',
+  'warp.app',
+  'ghostty.app',
+  'visual studio code',
+  'electron.app'
+];
+
+const MULTI_PROCESS_MASTER_BINS = new Set([
+  'nginx',
+  'gunicorn',
+  'uvicorn',
+  'php-fpm',
+  'httpd',
+  'apache2',
+  'puma',
+  'haproxy',
+  'caddy',
+  'envoy',
+  'mysqld_safe',
+  'supervisord'
+]);
+
+/**
+ * Normalizes a process binary path or command token to a lowercase executable name.
+ * @param {string} comm
+ * @returns {string}
+ */
+export function normalizeProcessName(comm) {
+  return path.basename(String(comm || '').trim()).toLowerCase().replace(/^-+/, '');
+}
+
+/**
+ * Returns true if the process belongs to system daemons, shells, terminals, IDEs, or container engines
+ * that must never be terminated or cascade-killed by port cleanup.
+ * @param {string} comm
+ * @returns {boolean}
+ */
+export function isProtectedProcess(comm) {
+  if (!comm || typeof comm !== 'string') return false;
+  const lower = comm.trim().toLowerCase();
+  const normalized = normalizeProcessName(lower);
+  if (PROTECTED_NAMES.has(normalized)) {
+    return true;
+  }
+  return PROTECTED_SUBSTRINGS.some((sub) => lower.includes(sub));
+}
+
+/**
+ * Determines whether killing a worker process should escalate to its parent process.
+ * Only known multi-process master supervisors (e.g. nginx, gunicorn) are escalated.
+ * @param {string} childComm
+ * @param {string} parentComm
+ * @returns {boolean}
+ */
+export function shouldEscalateToParent(childComm, parentComm) {
+  if (!parentComm || isProtectedProcess(parentComm)) {
+    return false;
+  }
+  const normalizedParent = normalizeProcessName(parentComm);
+  return MULTI_PROCESS_MASTER_BINS.has(normalizedParent);
+}
 
 /**
  * Checks whether a given TCP port is currently occupied by any process
  * @param {number} port
  * @returns {Promise<{ occupied: boolean, pid?: number, pids?: number[], command?: string, details?: string }>}
  */
-export async function checkPortConflict(port) {
+export async function checkPortConflict(port, host) {
   if (!port || isNaN(port)) {
     return { occupied: false };
   }
-  const conflicts = await checkPortsConflict([port]);
+  const conflicts = await checkPortsConflict([port], host);
   return conflicts[port] || { occupied: false };
 }
 
@@ -28,7 +149,7 @@ export async function checkPortConflict(port) {
  * @param {number[]} portsArray
  * @returns {Promise<Record<number, { occupied: boolean, pid?: number, pids?: number[], command?: string, details?: string }>>}
  */
-export async function checkPortsConflict(portsArray = []) {
+export async function checkPortsConflict(portsArray = [], host) {
   if (!Array.isArray(portsArray) || portsArray.length === 0) {
     return {};
   }
@@ -47,8 +168,9 @@ export async function checkPortsConflict(portsArray = []) {
   }
 
   try {
-    const { stdout } = await execAsync('lsof -nP -iTCP -sTCP:LISTEN', {
+    const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], {
       timeout: 3500,
+      maxBuffer: MAX_BUFFER,
       env: EXEC_ENV
     });
 
@@ -63,9 +185,14 @@ export async function checkPortsConflict(portsArray = []) {
       const pid = parseInt(parts[1], 10);
 
       // Match port at the end of the address, e.g. *:8080, 127.0.0.1:8080, [::1]:8080 (LISTEN)
-      const portMatch = line.match(/:(\d+)\s+\(LISTEN\)/) || line.match(/:(\d+)$/);
+      const portMatch = line.match(/\s(\S+):(\d+)(?:\s+\(LISTEN\))?$/);
+      if (host && portMatch) {
+        const address = portMatch[1].replace(/^\[|\]$/g, '');
+        const loopbacks = host === 'localhost' ? ['127.0.0.1', '::1'] : [host.replace(/^\[|\]$/g, '')];
+        if (!['*', '0.0.0.0', '::', ...loopbacks].includes(address)) continue;
+      }
       if (portMatch) {
-        const port = parseInt(portMatch[1], 10);
+        const port = parseInt(portMatch[2], 10);
         if (result[port] !== undefined) {
           if (!result[port].occupied) {
             result[port] = {
@@ -100,8 +227,9 @@ export async function checkPortsConflict(portsArray = []) {
  */
 export async function listAllOccupiedPorts(projects = []) {
   try {
-    const { stdout } = await execAsync('lsof -nP -iTCP -sTCP:LISTEN', {
+    const { stdout } = await execFileAsync('lsof', ['-nP', '-iTCP', '-sTCP:LISTEN'], {
       timeout: 5000,
+      maxBuffer: MAX_BUFFER,
       env: EXEC_ENV
     });
 
@@ -156,8 +284,9 @@ export async function listAllOccupiedPorts(projects = []) {
     const cmdMap = new Map();
     if (uniquePids.length > 0) {
       try {
-        const { stdout: psOut } = await execAsync(`ps -o pid=,command= -p ${uniquePids.join(',')}`, {
+        const { stdout: psOut } = await execFileAsync('ps', ['-o', 'pid=,command=', '-p', uniquePids.join(',')], {
           timeout: 4000,
+          maxBuffer: MAX_BUFFER,
           env: EXEC_ENV
         });
         psOut.trim().split('\n').forEach((l) => {
@@ -175,8 +304,9 @@ export async function listAllOccupiedPorts(projects = []) {
     const cwdMap = new Map();
     if (uniquePids.length > 0) {
       try {
-        const { stdout: cwdOut } = await execAsync(`lsof -a -p ${uniquePids.join(',')} -d cwd -Fn`, {
+        const { stdout: cwdOut } = await execFileAsync('lsof', ['-a', '-p', uniquePids.join(','), '-d', 'cwd', '-Fn'], {
           timeout: 4000,
+          maxBuffer: MAX_BUFFER,
           env: EXEC_ENV
         });
         let curPid = null;
@@ -193,10 +323,15 @@ export async function listAllOccupiedPorts(projects = []) {
     // Batch retrieve active Docker container port mappings so OrbStack ports are mapped to real containers
     const dockerPortMap = new Map();
     try {
-      const { stdout: dockerOut } = await execAsync('docker ps --format "{{.Names}}\\t{{.Image}}\\t{{.Ports}}"', {
-        timeout: 2000,
-        env: EXEC_ENV
-      });
+      const { stdout: dockerOut } = await execFileAsync(
+        'docker',
+        ['ps', '--format', '{{.Names}}\t{{.Image}}\t{{.Ports}}'],
+        {
+          timeout: 2000,
+          maxBuffer: MAX_BUFFER,
+          env: EXEC_ENV
+        }
+      );
       dockerOut.trim().split('\n').forEach((line) => {
         if (!line.trim()) return;
         const [cName, cImage, cPorts = ''] = line.split('\t');
@@ -586,7 +721,11 @@ export async function killProcess(target, portHint) {
   // If port wasn't explicitly passed, try to infer it from the given PID via lsof
   if ((!port || isNaN(port) || port <= 0) && pid && !isNaN(pid) && pid > 1) {
     try {
-      const { stdout } = await execAsync(`lsof -a -p ${pid} -nP -iTCP -sTCP:LISTEN`, { timeout: 3000, env: EXEC_ENV });
+      const { stdout } = await execFileAsync(
+        'lsof',
+        ['-a', '-p', String(pid), '-nP', '-iTCP', '-sTCP:LISTEN'],
+        { timeout: 3000, maxBuffer: MAX_BUFFER, env: EXEC_ENV }
+      );
       const m = stdout.match(/:(\d+)\s+\(LISTEN\)/) || stdout.match(/:(\d+)$/m);
       if (m && m[1]) {
         port = parseInt(m[1], 10);
@@ -594,53 +733,132 @@ export async function killProcess(target, portHint) {
     } catch {}
   }
 
-  const pidsToKill = new Set();
-  if (pid && !isNaN(pid) && pid > 1) {
-    pidsToKill.add(pid);
+  // 0. If this port is mapped to a running Docker container, gracefully stop the container
+  // instead of killing OrbStack/Docker host proxy processes.
+  if (port && !isNaN(port) && port > 0) {
+    try {
+      const { stdout: dockerOut } = await execFileAsync(
+        'docker',
+        ['ps', '--format', '{{.Names}}\t{{.Ports}}'],
+        { timeout: 2500, maxBuffer: MAX_BUFFER, env: EXEC_ENV }
+      );
+      for (const line of dockerOut.trim().split('\n')) {
+        if (!line.trim()) continue;
+        const [containerName, cPorts = ''] = line.split('\t');
+        const matches = cPorts.matchAll(/(?:0\.0\.0\.0|\[::\]|127\.0\.0\.1):(\d+)->/g);
+        for (const m of matches) {
+          if (parseInt(m[1], 10) === port && containerName) {
+            await execFileAsync('docker', ['stop', containerName.trim()], {
+              timeout: 15000,
+              maxBuffer: MAX_BUFFER,
+              env: EXEC_ENV
+            });
+            return {
+              success: true,
+              stoppedContainer: containerName.trim(),
+              message: `已停止占用端口 :${port} 的 Docker 容器 (${containerName.trim()})`
+            };
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const candidatePids = new Set();
+  if (pid && !isNaN(pid) && pid > 1 && pid !== process.pid) {
+    candidatePids.add(pid);
   }
 
   // 1. If port is known, query ALL PIDs directly holding a LISTEN socket on this port
   if (port && !isNaN(port) && port > 0) {
     try {
-      const { stdout } = await execAsync(`lsof -t -nP -iTCP:${port} -sTCP:LISTEN`, { timeout: 3000, env: EXEC_ENV });
+      const { stdout } = await execFileAsync(
+        'lsof',
+        ['-t', '-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
+        { timeout: 3000, maxBuffer: MAX_BUFFER, env: EXEC_ENV }
+      );
       const foundPids = stdout
         .trim()
         .split('\n')
         .map((p) => parseInt(p.trim(), 10))
-        .filter((p) => !isNaN(p) && p > 1);
-      foundPids.forEach((p) => pidsToKill.add(p));
+        .filter((p) => !isNaN(p) && p > 1 && p !== process.pid);
+      foundPids.forEach((p) => candidatePids.add(p));
     } catch {}
   }
 
-  if (pidsToKill.size === 0) {
+  if (candidatePids.size === 0) {
     return { success: false, message: '未找到占用该端口的有效进程 PID' };
   }
 
-  // 2. Multi-process server defense:
-  // For every PID to kill (e.g. nginx worker, node cluster worker), find its parent PID (PPID).
-  // If the parent is a master process (like nginx: master), kill it too so it won't respawn workers!
+  const getProcComm = async (targetPid) => {
+    try {
+      const { stdout } = await execFileAsync('ps', ['-o', 'comm=', '-p', String(targetPid)], {
+        timeout: 2000,
+        maxBuffer: MAX_BUFFER,
+        env: EXEC_ENV
+      });
+      return stdout.trim();
+    } catch {
+      return '';
+    }
+  };
+
+  // Filter out protected system daemons, shells, terminals, IDEs, and container engines
+  const pidsToKill = new Set();
+  const commByPid = new Map();
+  let hadProtectedTarget = false;
+
+  for (const p of candidatePids) {
+    const comm = await getProcComm(p);
+    commByPid.set(p, comm);
+    if (isProtectedProcess(comm)) {
+      hadProtectedTarget = true;
+      continue;
+    }
+    pidsToKill.add(p);
+  }
+
+  if (pidsToKill.size === 0) {
+    if (hadProtectedTarget) {
+      return {
+        success: false,
+        message: '该端口由受保护的系统、终端、IDE 或容器引擎进程占用，已拦截终止以防误杀'
+      };
+    }
+    return { success: false, message: '未找到占用该端口的有效进程 PID' };
+  }
+
+  // 2. Multi-process server defense (strictly scoped to known master supervisors such as nginx/gunicorn):
   const additionalPids = new Set();
   for (const p of pidsToKill) {
     try {
-      const { stdout: ppidOut } = await execAsync(`ps -o ppid= -p ${p}`, { timeout: 2000, env: EXEC_ENV });
+      const { stdout: ppidOut } = await execFileAsync('ps', ['-o', 'ppid=', '-p', String(p)], {
+        timeout: 2000,
+        maxBuffer: MAX_BUFFER,
+        env: EXEC_ENV
+      });
       const ppid = parseInt(ppidOut.trim(), 10);
-      // Ensure we don't kill launchd (PID 1) or root kernel (PID 0)
-      if (ppid > 1) {
-        // Inspect the command of the parent process
-        const { stdout: pcmd } = await execAsync(`ps -o comm= -p ${ppid}`, { timeout: 2000, env: EXEC_ENV });
-        const comm = pcmd.trim().toLowerCase();
-        // If parent is not a general system daemon
-        if (!comm.includes('launchd') && !comm.includes('login') && !comm.includes('systemd') && !comm.includes('init')) {
+      if (ppid > 1 && ppid !== process.pid) {
+        const parentComm = await getProcComm(ppid);
+        if (shouldEscalateToParent(commByPid.get(p) || '', parentComm)) {
           additionalPids.add(ppid);
-          // Also find all sibling child processes under this same parent!
           try {
-            const { stdout: siblings } = await execAsync(`pgrep -P ${ppid}`, { timeout: 2000, env: EXEC_ENV });
-            siblings
+            const { stdout: siblings } = await execFileAsync('pgrep', ['-P', String(ppid)], {
+              timeout: 2000,
+              maxBuffer: MAX_BUFFER,
+              env: EXEC_ENV
+            });
+            const siblingPids = siblings
               .trim()
               .split('\n')
               .map((s) => parseInt(s.trim(), 10))
-              .filter((s) => !isNaN(s) && s > 1)
-              .forEach((s) => additionalPids.add(s));
+              .filter((s) => !isNaN(s) && s > 1 && s !== process.pid);
+            for (const s of siblingPids) {
+              const siblingComm = await getProcComm(s);
+              if (!isProtectedProcess(siblingComm)) {
+                additionalPids.add(s);
+              }
+            }
           } catch {}
         }
       }
@@ -650,25 +868,33 @@ export async function killProcess(target, portHint) {
   additionalPids.forEach((p) => pidsToKill.add(p));
   const finalPidList = Array.from(pidsToKill);
 
-  // 3. Graceful termination (SIGTERM)
-  try {
-    await execAsync(`kill -15 ${finalPidList.join(' ')}`, { env: EXEC_ENV });
-  } catch {}
+  // 3. Graceful termination (SIGTERM) via native process.kill
+  for (const targetPid of finalPidList) {
+    try {
+      process.kill(targetPid, 'SIGTERM');
+    } catch {}
+  }
 
   // Short pause to let processes exit cleanly
   await new Promise((resolve) => setTimeout(resolve, 300));
 
   // 4. Forceful termination (SIGKILL) for any stubborn processes
-  try {
-    await execAsync(`kill -9 ${finalPidList.join(' ')}`, { env: EXEC_ENV });
-  } catch {}
+  for (const targetPid of finalPidList) {
+    try {
+      process.kill(targetPid, 'SIGKILL');
+    } catch {}
+  }
 
   // 5. Verification: Check if port is truly free now
   await new Promise((resolve) => setTimeout(resolve, 300));
   let stillListening = false;
   if (port && !isNaN(port) && port > 0) {
     try {
-      const { stdout } = await execAsync(`lsof -t -nP -iTCP:${port} -sTCP:LISTEN`, { timeout: 2500, env: EXEC_ENV });
+      const { stdout } = await execFileAsync(
+        'lsof',
+        ['-t', '-nP', `-iTCP:${port}`, '-sTCP:LISTEN'],
+        { timeout: 2500, maxBuffer: MAX_BUFFER, env: EXEC_ENV }
+      );
       if (stdout && stdout.trim().length > 0) {
         stillListening = true;
       }

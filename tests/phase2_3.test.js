@@ -99,19 +99,19 @@ test('ConfigStore updates and persists terminal/IDE settings and project tags', 
   assert.strictEqual(settings.preferredTerminal, 'terminal');
   assert.strictEqual(settings.preferredShell, 'sh');
   assert.strictEqual(settings.themeMode, 'system');
-  assert.strictEqual(settings.defaultView, 'bento');
+  assert.strictEqual(settings.defaultView, 'launchpad');
   assert.strictEqual(settings.autoLaunchBrowser, true);
   assert.strictEqual(settings.autoHealOrbStack, true);
   assert.strictEqual(settings.crashNotifications, true);
   assert.strictEqual(settings.pollInterval, 5000);
 
-  // Update settings to Ghostty, Cursor, bash shell, dark theme, launchpad view
+  // Update settings to Ghostty, Cursor, bash shell, dark theme, list view
   store.updateSettings({
     preferredEditor: 'cursor',
     preferredTerminal: 'ghostty',
     preferredShell: 'bash',
     themeMode: 'dark',
-    defaultView: 'launchpad',
+    defaultView: 'list',
     autoLaunchBrowser: false,
     autoHealOrbStack: false,
     crashNotifications: false,
@@ -125,7 +125,7 @@ test('ConfigStore updates and persists terminal/IDE settings and project tags', 
   assert.strictEqual(updatedSettings.preferredTerminal, 'ghostty');
   assert.strictEqual(updatedSettings.preferredShell, 'bash');
   assert.strictEqual(updatedSettings.themeMode, 'dark');
-  assert.strictEqual(updatedSettings.defaultView, 'launchpad');
+  assert.strictEqual(updatedSettings.defaultView, 'list');
   assert.strictEqual(updatedSettings.autoLaunchBrowser, false);
   assert.strictEqual(updatedSettings.autoHealOrbStack, false);
   assert.strictEqual(updatedSettings.crashNotifications, false);

@@ -42,6 +42,17 @@ export function getTechGradient(tech) {
   if (n.includes('mysql')) return 'linear-gradient(135deg, #0284c7, #1e3a8a)';
   if (n.includes('postgres')) return 'linear-gradient(135deg, #336791, #1e3a8a)';
   if (n.includes('ai') || n.includes('llm') || n.includes('gpt')) return 'linear-gradient(135deg, #8b5cf6, #6d28d9)';
+  if (n.includes('github') || n === 'repo') return 'linear-gradient(135deg, #27272a, #18181b)';
+  if (
+    n.includes('macos') ||
+    n.includes('desktop') ||
+    n.includes('electron') ||
+    n.includes('tauri') ||
+    n.includes('swift') ||
+    n === 'app'
+  ) {
+    return 'linear-gradient(135deg, #6366f1, #4338ca)';
+  }
   if (n.includes('docker')) return 'linear-gradient(135deg, #0284c7, #075985)';
   return 'linear-gradient(135deg, #0284c7, #075985)';
 }

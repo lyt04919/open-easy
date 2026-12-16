@@ -31,7 +31,7 @@ test('ConfigStore seamlessly batch adds deployed projects without duplicates', (
     {
       id: 'custom_ai_service_01',
       name: 'custom-ai-service-01',
-      composePath: '/Users/liyuteng/Documents/AI/custom-01/docker-compose.yml',
+      composePath: '/tmp/open-easy-fixtures/custom-01/docker-compose.yml',
       tech: 'Python',
       frontendPort: 8000,
       frontendUrl: 'http://localhost:8000'
@@ -39,7 +39,7 @@ test('ConfigStore seamlessly batch adds deployed projects without duplicates', (
     {
       id: 'custom_vue_app_02',
       name: 'custom-vue-app-02',
-      composePath: '/Users/liyuteng/Documents/IT/Project/custom-02/docker-compose.yml',
+      composePath: '/tmp/open-easy-fixtures/custom-02/docker-compose.yml',
       tech: 'Vue',
       frontendPort: 8081,
       frontendUrl: 'http://localhost:8081'

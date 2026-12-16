@@ -1,61 +1,420 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 
 const CONFIG_DIR = path.join(os.homedir(), '.open-easy');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
+
+export const ICON_SCHEME = 'open-easy-icon';
+export const ICON_URI_PREFIX = `${ICON_SCHEME}://icon/`;
+
+const MIME_TO_EXT = {
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/gif': '.gif',
+  'image/svg+xml': '.svg',
+  'image/x-icon': '.ico',
+  'image/vnd.microsoft.icon': '.ico'
+};
+
+const EXT_TO_MIME = {
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon'
+};
+
+/**
+ * Resolves an open-easy-icon:// URI safely inside iconsDir, blocking path traversal and unsupported file types.
+ * @param {string} iconsDir
+ * @param {string} requestUrl
+ * @returns {{ filePath: string, mimeType: string } | null}
+ */
+export function resolveIconFile(iconsDir, requestUrl) {
+  if (!iconsDir || typeof requestUrl !== 'string') return null;
+  if (/(^|[/%\\])(\.\.|%2e%2e)/i.test(requestUrl)) {
+    return null;
+  }
+  try {
+    const url = new URL(requestUrl);
+    if (url.protocol !== `${ICON_SCHEME}:`) return null;
+
+    let rawName = '';
+    if (url.pathname && url.pathname !== '/') {
+      rawName = decodeURIComponent(url.pathname).replace(/^\/+/, '');
+    } else if (url.hostname && url.hostname !== 'icon') {
+      rawName = decodeURIComponent(url.hostname);
+    }
+
+    if (
+      !rawName ||
+      rawName.includes('/') ||
+      rawName.includes('\\') ||
+      rawName.includes('..') ||
+      path.basename(rawName) !== rawName
+    ) {
+      return null;
+    }
+
+    const ext = path.extname(rawName).toLowerCase();
+    const mimeType = EXT_TO_MIME[ext];
+    if (!mimeType) return null;
+
+    const resolvedDir = path.resolve(iconsDir);
+    const fullPath = path.resolve(resolvedDir, rawName);
+    if (!fullPath.startsWith(resolvedDir + path.sep)) {
+      return null;
+    }
+
+    return { filePath: fullPath, mimeType };
+  } catch {
+    return null;
+  }
+}
+
+function normalizePathKey(rawPath) {
+  if (!rawPath || typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  try {
+    return path.resolve(trimmed).replace(/\/+$/, '');
+  } catch {
+    return trimmed.replace(/\/+$/, '');
+  }
+}
+
+function normalizeGitHubUrl(rawInput) {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+  const s = rawInput.trim();
+  if (!s) return '';
+  const sshMatch = s.match(/^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+  if (sshMatch) {
+    return `https://github.com/${sshMatch[1]}/${sshMatch[2]}`;
+  }
+  if (!s.includes(':') && !s.includes(' ') && !s.startsWith('/')) {
+    const shortMatch = s.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/);
+    if (shortMatch) {
+      return `https://github.com/${shortMatch[1]}/${shortMatch[2]}`;
+    }
+  }
+  const candidate = /^(?:www\.)?github\.com\//i.test(s) ? `https://${s}` : s;
+  try {
+    const url = new URL(candidate);
+    const host = url.hostname.toLowerCase();
+    if (host === 'github.com' || host === 'www.github.com') {
+      const parts = url.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      if (parts.length >= 2) {
+        const owner = parts[0];
+        const repo = parts[1].replace(/\.git$/i, '');
+        if (owner && repo) {
+          return `https://github.com/${owner}/${repo}`;
+        }
+      }
+    }
+  } catch {}
+  return s;
+}
+
+function parsePortFromUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  try {
+    const url = new URL(rawUrl.trim());
+    if (!url.port) return null;
+    const p = Number(url.port);
+    return Number.isInteger(p) && p > 0 && p <= 65535 ? p : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeGitHubKey(rawInput) {
+  if (!rawInput || typeof rawInput !== 'string') return '';
+  const s = rawInput.trim();
+  if (!s) return '';
+  const sshMatch = s.match(/^git@github\.com:([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i);
+  if (sshMatch) {
+    return `${sshMatch[1]}/${sshMatch[2]}`.toLowerCase();
+  }
+  const shortMatch = s.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?$/);
+  if (shortMatch && !s.includes(':')) {
+    return `${shortMatch[1]}/${shortMatch[2]}`.toLowerCase();
+  }
+  try {
+    const url = new URL(s.startsWith('http://') || s.startsWith('https://') ? s : `https://${s}`);
+    if (url.hostname.toLowerCase() !== 'github.com' && url.hostname.toLowerCase() !== 'www.github.com') {
+      return '';
+    }
+    const parts = url.pathname.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+    if (parts.length < 2) return '';
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, '');
+    if (!owner || !repo) return '';
+    return `${owner}/${repo}`.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isSamePortfolioItem(existing, incoming) {
+  if (!existing || !incoming) return false;
+  if (existing.id && incoming.id && existing.id === incoming.id) return true;
+  if (existing.linkedProjectId && incoming.linkedProjectId && existing.linkedProjectId === incoming.linkedProjectId) {
+    return true;
+  }
+  const appA = normalizePathKey(existing.appPath);
+  const appB = normalizePathKey(incoming.appPath);
+  if (appA && appB && appA === appB) return true;
+
+  const exKind = existing.kind || 'service';
+  const inKind = incoming.kind || 'service';
+  const composeA = normalizePathKey(existing.composePath);
+  const composeB = normalizePathKey(incoming.composePath);
+  if (exKind === 'service' && inKind === 'service' && composeA && composeB && composeA === composeB) {
+    return true;
+  }
+
+  const dirA = normalizePathKey(existing.projectDir);
+  const dirB = normalizePathKey(incoming.projectDir);
+  if (exKind === inKind && dirA && dirB && dirA === dirB) return true;
+
+  if (exKind === 'github' && inKind === 'github') {
+    const ghA = normalizeGitHubKey(existing.githubUrl);
+    const ghB = normalizeGitHubKey(incoming.githubUrl);
+    if (ghA && ghB && ghA === ghB) return true;
+  }
+  return false;
+}
+
+function isSameProject(existing, incoming) {
+  if (!existing || !incoming) return false;
+  if (existing.id && incoming.id && existing.id === incoming.id) return true;
+  if (existing.composePath && incoming.composePath && existing.composePath === incoming.composePath) return true;
+  if (existing.appPath && incoming.appPath && existing.appPath === incoming.appPath) return true;
+  if (
+    !existing.composePath &&
+    !incoming.composePath &&
+    existing.projectDir &&
+    incoming.projectDir &&
+    existing.projectDir === incoming.projectDir
+  ) {
+    return true;
+  }
+  return false;
+}
 
 // Default built-in projects initialized to empty array (clean onboarding experience)
 const DEFAULT_PROJECTS = [];
 
 export const DEFAULT_SETTINGS = {
   themeMode: 'system', // 'light' | 'dark' | 'system'
-  defaultView: 'bento', // 'bento' | 'launchpad' | 'ports'
+  defaultSection: 'launcher', // 'launcher' | 'portfolio'
+  defaultView: 'launchpad', // 'launchpad' | 'list' | 'ports'
   preferredEditor: 'code',
   preferredTerminal: 'terminal',
   preferredShell: 'sh', // 'sh' | 'bash'
   autoLaunchBrowser: true,
   autoHealOrbStack: true,
   crashNotifications: true,
-  pollInterval: 5000 // 3000 | 5000 | 10000
+  pollInterval: 5000, // 3000 | 5000 | 10000
+  openAtLogin: false,
+  startHidden: false,
+  globalShortcut: 'CommandOrControl+Shift+O'
 };
 
 class ConfigStore {
   constructor(filePath = CONFIG_FILE) {
     this.filePath = filePath;
+    this.iconsDir = path.join(path.dirname(this.filePath), 'icons');
+    this.readmesDir = path.join(path.dirname(this.filePath), 'readmes');
     this.data = {
+      schemaVersion: 2,
       projects: [...DEFAULT_PROJECTS],
+      portfolioItems: [],
       settings: { ...DEFAULT_SETTINGS }
     };
     this.load();
+    this.savedConfig = JSON.stringify(this.data);
+  }
+
+  externalizeIcon(projectId, iconValue) {
+    if (typeof iconValue !== 'string' || !iconValue.startsWith('data:image/')) {
+      return iconValue;
+    }
+    const match = iconValue.match(/^data:(image\/[a-zA-Z0-9.+-]+)((?:;[^,]*)*),([\s\S]+)$/);
+    if (!match) return iconValue;
+
+    const mime = match[1].toLowerCase();
+    const params = (match[2] || '').toLowerCase();
+    const payload = match[3];
+    const ext = MIME_TO_EXT[mime];
+    if (!ext) return iconValue;
+
+    try {
+      const isBase64 = params.split(';').includes('base64');
+      const buffer = isBase64
+        ? Buffer.from(payload.replace(/\s+/g, ''), 'base64')
+        : Buffer.from(decodeURIComponent(payload), 'utf8');
+      if (!buffer || buffer.length === 0) return iconValue;
+
+      const hash = crypto.createHash('sha256').update(buffer).digest('hex').slice(0, 8);
+      const safeId = String(projectId || 'icon').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'icon';
+      const filename = `${safeId}-${hash}${ext}`;
+
+      if (!fs.existsSync(this.iconsDir)) {
+        fs.mkdirSync(this.iconsDir, { recursive: true });
+      }
+      const targetPath = path.join(this.iconsDir, filename);
+      if (!fs.existsSync(targetPath)) {
+        const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+        try {
+          fs.writeFileSync(tmpPath, buffer);
+          fs.renameSync(tmpPath, targetPath);
+        } catch (writeErr) {
+          if (fs.existsSync(tmpPath)) {
+            try {
+              fs.unlinkSync(tmpPath);
+            } catch {}
+          }
+          throw writeErr;
+        }
+      }
+      return `${ICON_URI_PREFIX}${filename}`;
+    } catch {
+      return iconValue;
+    }
+  }
+
+  inlineIcon(iconValue) {
+    if (typeof iconValue !== 'string' || !iconValue.startsWith(`${ICON_SCHEME}://`)) {
+      return iconValue;
+    }
+    const resolved = resolveIconFile(this.iconsDir, iconValue);
+    if (!resolved || !fs.existsSync(resolved.filePath)) {
+      return iconValue;
+    }
+    try {
+      const buffer = fs.readFileSync(resolved.filePath);
+      return `data:${resolved.mimeType};base64,${buffer.toString('base64')}`;
+    } catch {
+      return iconValue;
+    }
+  }
+
+  cleanupOrphanIcon(iconUri) {
+    if (typeof iconUri !== 'string' || !iconUri.startsWith(`${ICON_SCHEME}://`)) {
+      return;
+    }
+    const stillReferenced =
+      (this.data.projects || []).some((p) => p && p.customIcon === iconUri) ||
+      (this.data.portfolioItems || []).some((p) => p && p.customIcon === iconUri);
+    if (stillReferenced) return;
+
+    const resolved = resolveIconFile(this.iconsDir, iconUri);
+    if (!resolved) return;
+    try {
+      if (fs.existsSync(resolved.filePath)) {
+        fs.unlinkSync(resolved.filePath);
+      }
+    } catch {}
   }
 
   load() {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = fs.readFileSync(this.filePath, 'utf8');
-        const parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.projects)) {
-          this.data = parsed;
-          this.data.settings = { ...DEFAULT_SETTINGS, ...(this.data.settings || {}) };
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch (parseErr) {
+          const backupPath = `${this.filePath}.corrupt.${Date.now()}.bak`;
+          try {
+            fs.copyFileSync(this.filePath, backupPath);
+          } catch {}
+          console.warn(`[ConfigStore] Corrupted JSON backed up to ${backupPath}:`, parseErr.message);
+          return;
+        }
+        if (parsed && (Array.isArray(parsed.projects) || Array.isArray(parsed.portfolioItems))) {
+          let migrated = false;
+          const loadedProjects = Array.isArray(parsed.projects) ? parsed.projects : [];
+          const loadedPortfolio = Array.isArray(parsed.portfolioItems) ? parsed.portfolioItems : [];
+
+          for (const p of loadedProjects) {
+            if (p && typeof p.customIcon === 'string' && p.customIcon.startsWith('data:image/')) {
+              const extUri = this.externalizeIcon(p.id, p.customIcon);
+              if (extUri !== p.customIcon) {
+                p.customIcon = extUri;
+                migrated = true;
+              }
+            }
+          }
+          for (const item of loadedPortfolio) {
+            if (item && typeof item.customIcon === 'string' && item.customIcon.startsWith('data:image/')) {
+              const extUri = this.externalizeIcon(item.id || 'pf', item.customIcon);
+              if (extUri !== item.customIcon) {
+                item.customIcon = extUri;
+                migrated = true;
+              }
+            }
+          }
+
+          this.data = {
+            ...parsed,
+            projects: loadedProjects,
+            portfolioItems: loadedPortfolio,
+            settings: { ...DEFAULT_SETTINGS, ...(parsed.settings || {}) }
+          };
+
+          const prevVersion = Number(parsed.schemaVersion || 1);
+          if (prevVersion < 2) {
+            const savedView = parsed.settings?.defaultView;
+            if (!savedView || savedView === 'list' || savedView === 'bento') {
+              this.data.settings.defaultView = 'launchpad';
+            }
+            this.data.schemaVersion = 2;
+            migrated = true;
+          } else {
+            this.data.schemaVersion = prevVersion;
+          }
+
+          if (migrated) {
+            this.save();
+          }
         }
       } else {
         this.save();
       }
-    } catch {
-      // Use defaults if parse fails
+    } catch (err) {
+      console.error('[ConfigStore] Failed to load config:', err);
     }
   }
 
   save() {
+    let tmpPath = '';
     try {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(this.filePath, JSON.stringify(this.data, null, 2), 'utf8');
-    } catch {
-      // silent
+      tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+      const serialized = JSON.stringify(this.data, null, 2);
+      fs.writeFileSync(tmpPath, serialized, 'utf8');
+      fs.renameSync(tmpPath, this.filePath);
+      this.savedConfig = serialized;
+    } catch (err) {
+      console.error('[ConfigStore] Failed to save config:', err);
+      if (tmpPath && fs.existsSync(tmpPath)) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {}
+      }
+      if (this.savedConfig) this.data = JSON.parse(this.savedConfig);
+      throw new Error(`配置保存失败：${err.message}`);
     }
   }
 
@@ -79,8 +438,16 @@ class ConfigStore {
   updateProject(id, updates) {
     const proj = this.data.projects.find((p) => p.id === id);
     if (proj) {
-      Object.assign(proj, updates);
+      const prevIcon = proj.customIcon;
+      const nextUpdates = updates && typeof updates === 'object' ? { ...updates } : {};
+      if ('customIcon' in nextUpdates && typeof nextUpdates.customIcon === 'string') {
+        nextUpdates.customIcon = this.externalizeIcon(id, nextUpdates.customIcon);
+      }
+      Object.assign(proj, nextUpdates);
       this.save();
+      if ('customIcon' in nextUpdates && prevIcon && prevIcon !== proj.customIcon) {
+        this.cleanupOrphanIcon(prevIcon);
+      }
       return proj;
     }
     return null;
@@ -97,26 +464,567 @@ class ConfigStore {
   }
 
   addProject(project) {
-    const existingIndex = this.data.projects.findIndex(
-      (p) => p.id === project.id || p.composePath === project.composePath
-    );
+    const incoming = project && typeof project === 'object' ? { ...project } : project;
+    if (incoming && typeof incoming.customIcon === 'string') {
+      incoming.customIcon = this.externalizeIcon(incoming.id, incoming.customIcon);
+    }
+    const existingIndex = this.data.projects.findIndex((p) => isSameProject(p, incoming));
+    let prevIcon = null;
     if (existingIndex >= 0) {
-      this.data.projects[existingIndex] = { ...this.data.projects[existingIndex], ...project };
+      prevIcon = this.data.projects[existingIndex].customIcon;
+      this.data.projects[existingIndex] = { ...this.data.projects[existingIndex], ...incoming };
     } else {
-      this.data.projects.push(project);
+      this.data.projects.push(incoming);
     }
     this.save();
-    return project;
+    if (prevIcon && prevIcon !== incoming?.customIcon && existingIndex >= 0) {
+      this.cleanupOrphanIcon(prevIcon);
+    }
+    return existingIndex >= 0 ? this.data.projects[existingIndex] : incoming;
   }
 
   removeProject(id) {
+    const removed = this.data.projects.find((p) => p.id === id);
     this.data.projects = this.data.projects.filter((p) => p.id !== id);
     this.save();
+    if (removed?.customIcon) {
+      this.cleanupOrphanIcon(removed.customIcon);
+    }
     return true;
   }
 
+  reorderProjects(orderedIds = []) {
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return this.getProjects();
+    }
+    const projects = this.getProjects();
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    const reordered = [];
+    for (const id of orderedIds) {
+      const item = byId.get(id);
+      if (item) {
+        reordered.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const leftover of byId.values()) {
+      reordered.push(leftover);
+    }
+    this.data.projects = reordered;
+    this.save();
+    return this.data.projects;
+  }
+
+  getWindowBounds() {
+    const b = this.data.windowBounds;
+    if (!b || typeof b !== 'object') return null;
+    if (typeof b.width !== 'number' || typeof b.height !== 'number') return null;
+    return b;
+  }
+
+  saveWindowBounds(bounds) {
+    if (!bounds || typeof bounds !== 'object') return null;
+    const width = Math.max(780, Math.round(Number(bounds.width) || 880));
+    const height = Math.max(540, Math.round(Number(bounds.height) || 620));
+    const saved = { width, height };
+    if (typeof bounds.x === 'number' && !isNaN(bounds.x)) saved.x = Math.round(bounds.x);
+    if (typeof bounds.y === 'number' && !isNaN(bounds.y)) saved.y = Math.round(bounds.y);
+    this.data.windowBounds = saved;
+    try {
+      this.save();
+    } catch {
+      return null;
+    }
+    return saved;
+  }
+
+  getPortfolioItems() {
+    if (!Array.isArray(this.data.portfolioItems)) {
+      this.data.portfolioItems = [];
+    }
+    return this.data.portfolioItems;
+  }
+
+  _mergePortfolioItemInternal(rawItem) {
+    if (!Array.isArray(this.data.portfolioItems)) {
+      this.data.portfolioItems = [];
+    }
+    const incoming = rawItem && typeof rawItem === 'object' ? { ...rawItem } : {};
+    const existingIndex = this.data.portfolioItems.findIndex((item) => isSamePortfolioItem(item, incoming));
+    const existing = existingIndex >= 0 ? this.data.portfolioItems[existingIndex] : null;
+    const now = Date.now();
+    const id = existing?.id || incoming.id || `pf_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+    incoming.id = id;
+    if (typeof incoming.githubUrl === 'string' && incoming.githubUrl.trim()) {
+      incoming.githubUrl = normalizeGitHubUrl(incoming.githubUrl);
+    }
+    if (
+      (incoming.kind || existing?.kind || 'service') === 'service' &&
+      !incoming.linkedProjectId &&
+      !existing?.linkedProjectId &&
+      typeof incoming.frontendUrl === 'string' &&
+      incoming.frontendUrl.trim() &&
+      incoming.frontendPort === undefined
+    ) {
+      const parsedPort = parsePortFromUrl(incoming.frontendUrl);
+      if (parsedPort) incoming.frontendPort = parsedPort;
+    }
+    if (typeof incoming.customIcon === 'string') {
+      incoming.customIcon = this.externalizeIcon(id, incoming.customIcon);
+    }
+    if (typeof incoming.readme === 'string') {
+      if (incoming.readme.trim()) {
+        this.writeReadmeFile(id, incoming.readme);
+        incoming.hasReadmeCache = true;
+      }
+      delete incoming.readme;
+    }
+
+    if (existing) {
+      const prevIcon = existing.customIcon;
+      const merged = {
+        ...existing,
+        ...incoming,
+        id,
+        tags: Array.isArray(incoming.tags) ? incoming.tags : (existing.tags || []),
+        createdAt: existing.createdAt || incoming.createdAt || now,
+        updatedAt: now
+      };
+      this.data.portfolioItems[existingIndex] = merged;
+      return { item: merged, isUpdate: true, prevIcon };
+    }
+
+    const created = {
+      kind: 'service',
+      tags: [],
+      pinned: false,
+      ...incoming,
+      id,
+      createdAt: incoming.createdAt || now,
+      updatedAt: now
+    };
+    this.data.portfolioItems.push(created);
+    return { item: created, isUpdate: false, prevIcon: null };
+  }
+
+  addPortfolioItem(item) {
+    const { item: saved, prevIcon } = this._mergePortfolioItemInternal(item);
+    this.save();
+    if (prevIcon && prevIcon !== saved?.customIcon) {
+      this.cleanupOrphanIcon(prevIcon);
+    }
+    return saved;
+  }
+
+  addPortfolioItemsBatch(items = []) {
+    if (!Array.isArray(items) || items.length === 0) {
+      return { addedCount: 0, updatedCount: 0, items: this.getPortfolioItems() };
+    }
+    let addedCount = 0;
+    let updatedCount = 0;
+    const replacedIcons = [];
+
+    for (const raw of items) {
+      if (!raw || typeof raw !== 'object') continue;
+      const res = this._mergePortfolioItemInternal(raw);
+      if (res.isUpdate) updatedCount++;
+      else addedCount++;
+      if (res.prevIcon && res.prevIcon !== res.item?.customIcon) {
+        replacedIcons.push(res.prevIcon);
+      }
+    }
+
+    this.save();
+    for (const iconUri of replacedIcons) {
+      this.cleanupOrphanIcon(iconUri);
+    }
+    return { addedCount, updatedCount, items: this.getPortfolioItems() };
+  }
+
+  updatePortfolioItem(id, updates) {
+    const list = this.getPortfolioItems();
+    const item = list.find((p) => p.id === id);
+    if (!item) return null;
+    const prevIcon = item.customIcon;
+    const nextUpdates = updates && typeof updates === 'object' ? { ...updates } : {};
+    if ('githubUrl' in nextUpdates && typeof nextUpdates.githubUrl === 'string') {
+      nextUpdates.githubUrl = normalizeGitHubUrl(nextUpdates.githubUrl);
+    }
+    if (
+      'frontendUrl' in nextUpdates &&
+      typeof nextUpdates.frontendUrl === 'string' &&
+      !('frontendPort' in nextUpdates) &&
+      (nextUpdates.kind || item.kind || 'service') === 'service' &&
+      !item.linkedProjectId
+    ) {
+      const parsedPort = parsePortFromUrl(nextUpdates.frontendUrl);
+      if (parsedPort) nextUpdates.frontendPort = parsedPort;
+    }
+    if ('customIcon' in nextUpdates && typeof nextUpdates.customIcon === 'string') {
+      nextUpdates.customIcon = this.externalizeIcon(id, nextUpdates.customIcon);
+    }
+    Object.assign(item, nextUpdates, { updatedAt: Date.now() });
+    this.save();
+    if ('customIcon' in nextUpdates && prevIcon && prevIcon !== item.customIcon) {
+      this.cleanupOrphanIcon(prevIcon);
+    }
+    return item;
+  }
+
+  _getReadmeFilePath(itemId) {
+    if (!itemId) return null;
+    const safeId = String(itemId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    if (!safeId) return null;
+    return path.join(this.readmesDir, `${safeId}.md`);
+  }
+
+  writeReadmeFile(itemId, content) {
+    if (typeof content !== 'string' || !content.trim()) return false;
+    const targetPath = this._getReadmeFilePath(itemId);
+    if (!targetPath) return false;
+    try {
+      if (!fs.existsSync(this.readmesDir)) {
+        fs.mkdirSync(this.readmesDir, { recursive: true });
+      }
+      const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmpPath, content, 'utf8');
+      fs.renameSync(tmpPath, targetPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  deletePortfolioReadme(itemId) {
+    const targetPath = this._getReadmeFilePath(itemId);
+    if (!targetPath) return;
+    try {
+      if (fs.existsSync(targetPath)) {
+        fs.unlinkSync(targetPath);
+      }
+    } catch {
+      // ignore cleanup errors
+    }
+  }
+
+  getPortfolioReadme(itemId) {
+    const item = this.getPortfolioItems().find((p) => p.id === itemId);
+    const targetPath = this._getReadmeFilePath(itemId);
+    if (targetPath && fs.existsSync(targetPath)) {
+      try {
+        const content = fs.readFileSync(targetPath, 'utf8');
+        if (content && content.trim()) {
+          return {
+            ok: true,
+            content,
+            source: item?.readmeSource || 'github',
+            fetchedAt: item?.readmeFetchedAt || null,
+            cached: true
+          };
+        }
+      } catch {
+        // fall through
+      }
+    }
+    // Migrate legacy inline readme from config.json if present
+    if (item && typeof item.readme === 'string' && item.readme.trim()) {
+      const legacy = item.readme;
+      if (this.writeReadmeFile(itemId, legacy)) {
+        delete item.readme;
+        item.hasReadmeCache = true;
+        this.save();
+      }
+      return {
+        ok: true,
+        content: legacy,
+        source: item.readmeSource || 'github',
+        fetchedAt: item.readmeFetchedAt || null,
+        cached: true
+      };
+    }
+    return null;
+  }
+
+  savePortfolioReadme(itemId, content, source = 'github', fetchedAt = Date.now()) {
+    if (!itemId || typeof content !== 'string' || !content.trim()) return false;
+    const ok = this.writeReadmeFile(itemId, content);
+    if (!ok) return false;
+    const item = this.getPortfolioItems().find((p) => p.id === itemId);
+    if (item) {
+      delete item.readme;
+      item.hasReadmeCache = true;
+      item.readmeSource = source || 'github';
+      item.readmeFetchedAt = fetchedAt || Date.now();
+      this.save();
+    }
+    return true;
+  }
+
+  clearPortfolioReadme(itemId) {
+    if (!itemId) return false;
+    const item = this.getPortfolioItems().find((p) => p.id === itemId);
+    if (item) {
+      delete item.readme;
+      item.hasReadmeCache = false;
+      item.readmeSource = '';
+      item.readmeFetchedAt = null;
+      this.save();
+    }
+    this.deletePortfolioReadme(itemId);
+    return true;
+  }
+
+  _getDirStats(dirPath) {
+    if (!dirPath || !fs.existsSync(dirPath)) {
+      return { count: 0, bytes: 0 };
+    }
+    let count = 0;
+    let bytes = 0;
+    try {
+      const entries = fs.readdirSync(dirPath);
+      for (const entry of entries) {
+        try {
+          const st = fs.statSync(path.join(dirPath, entry));
+          if (st.isFile()) {
+            count++;
+            bytes += st.size;
+          }
+        } catch {
+          // ignore unreadable entries
+        }
+      }
+    } catch {
+      // ignore directory read error
+    }
+    return { count, bytes };
+  }
+
+  getStorageSummary() {
+    const iconStats = this._getDirStats(this.iconsDir);
+    const readmeStats = this._getDirStats(this.readmesDir);
+    const portfolioItems = this.getPortfolioItems();
+    return {
+      configPath: this.filePath,
+      launcherCount: this.getProjects().length,
+      portfolioCount: portfolioItems.length,
+      iconCount: iconStats.count,
+      iconBytes: iconStats.bytes,
+      readmeCount: readmeStats.count,
+      readmeBytes: readmeStats.bytes,
+      manualReadmeCount: portfolioItems.filter((p) => p.hasReadmeCache && p.readmeSource === 'manual').length,
+      cachedReadmeCount: portfolioItems.filter((p) => p.hasReadmeCache && p.readmeSource !== 'manual').length
+    };
+  }
+
+  clearCachedReadmes() {
+    const items = this.getPortfolioItems();
+    let clearedCount = 0;
+    let keptManualCount = 0;
+    let changed = false;
+    const keepFiles = new Set();
+
+    for (const item of items) {
+      if (item.hasReadmeCache && item.readmeSource === 'manual') {
+        keptManualCount++;
+        const manualPath = this._getReadmeFilePath(item.id);
+        if (manualPath) keepFiles.add(path.basename(manualPath));
+        continue;
+      }
+      const targetPath = this._getReadmeFilePath(item.id);
+      const fileExisted = Boolean(targetPath && fs.existsSync(targetPath));
+      const hadCache = Boolean(fileExisted || item.hasReadmeCache);
+      if (hadCache || item.readme || item.readmeSource || item.readmeFetchedAt) {
+        delete item.readme;
+        item.hasReadmeCache = false;
+        item.readmeSource = '';
+        item.readmeFetchedAt = null;
+        if (hadCache) {
+          clearedCount++;
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) this.save();
+    if (fs.existsSync(this.readmesDir)) {
+      try {
+        for (const file of fs.readdirSync(this.readmesDir)) {
+          if (!keepFiles.has(file) && file.endsWith('.md')) {
+            const fullPath = path.join(this.readmesDir, file);
+            try {
+              if (fs.statSync(fullPath).isFile()) {
+                fs.unlinkSync(fullPath);
+              }
+            } catch {
+              // ignore orphan delete error
+            }
+          }
+        }
+      } catch {
+        // ignore readmesDir scan error
+      }
+    }
+
+    return { clearedCount, keptManualCount };
+  }
+
+  removePortfolioItem(id) {
+    const list = this.getPortfolioItems();
+    const removed = list.find((p) => p.id === id);
+    this.data.portfolioItems = list.filter((p) => p.id !== id);
+    this.save();
+    if (removed?.customIcon) {
+      this.cleanupOrphanIcon(removed.customIcon);
+    }
+    this.deletePortfolioReadme(id);
+    return true;
+  }
+
+  reorderPortfolioItems(orderedIds = []) {
+    const items = this.getPortfolioItems();
+    if (!Array.isArray(orderedIds) || orderedIds.length === 0) {
+      return items;
+    }
+    const byId = new Map(items.map((p) => [p.id, p]));
+    const reordered = [];
+    for (const id of orderedIds) {
+      const item = byId.get(id);
+      if (item) {
+        reordered.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const leftover of byId.values()) {
+      reordered.push(leftover);
+    }
+    this.data.portfolioItems = reordered;
+    this.save();
+    return this.data.portfolioItems;
+  }
+
+  syncLauncherProjectsToPortfolio() {
+    const projects = this.getProjects();
+    const portfolio = this.getPortfolioItems();
+    let addedCount = 0;
+    let linkedCount = 0;
+    let dirty = false;
+
+    for (const proj of projects) {
+      if (!proj) continue;
+      const projDirNorm = normalizePathKey(proj.projectDir);
+      const composeNorm = normalizePathKey(proj.composePath);
+
+      const matched = portfolio.find((item) => {
+        if (!item) return false;
+        if (item.linkedProjectId && item.linkedProjectId === proj.id) return true;
+        if ((item.kind || 'service') !== 'service') return false;
+        const itemCompose = normalizePathKey(item.composePath);
+        const itemDir = normalizePathKey(item.projectDir);
+        if (composeNorm && itemCompose && composeNorm === itemCompose) return true;
+        if (projDirNorm && itemDir && projDirNorm === itemDir) return true;
+        return false;
+      });
+
+      if (matched) {
+        let changed = false;
+        if (matched.linkedProjectId !== proj.id) {
+          matched.linkedProjectId = proj.id;
+          changed = true;
+        }
+        const syncFields = ['projectDir', 'composePath', 'devCommand', 'frontendPort', 'frontendUrl'];
+        for (const key of syncFields) {
+          if (proj[key] !== undefined && matched[key] !== proj[key]) {
+            matched[key] = proj[key];
+            changed = true;
+          }
+        }
+        if (changed) {
+          matched.updatedAt = Date.now();
+          dirty = true;
+        }
+        linkedCount++;
+      } else {
+        const now = Date.now();
+        const newId = `pf_${proj.id || now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        portfolio.push({
+          id: newId,
+          kind: 'service',
+          linkedProjectId: proj.id,
+          name: proj.name || '未命名项目',
+          description: proj.description || '',
+          tech: proj.tech || 'Docker',
+          customTech: proj.customTech || null,
+          customIcon: proj.customIcon || null,
+          customEmoji: proj.customEmoji || null,
+          customBgGradient: proj.customBgGradient || null,
+          tags: Array.isArray(proj.tags) ? [...proj.tags] : [],
+          pinned: false,
+          projectDir: proj.projectDir || '',
+          composePath: proj.composePath || '',
+          devCommand: proj.devCommand || '',
+          frontendPort: proj.frontendPort || null,
+          frontendUrl: proj.frontendUrl || '',
+          createdAt: now,
+          updatedAt: now
+        });
+        addedCount++;
+        dirty = true;
+      }
+    }
+
+    if (dirty) {
+      this.save();
+    }
+
+    return {
+      addedCount,
+      linkedCount,
+      totalLauncher: projects.length,
+      items: this.data.portfolioItems
+    };
+  }
+
+  recordUse(id, action, mode) {
+    const previous = this.data.usage?.[id] || {};
+    const usage = { ...previous, count: (previous.count || 0) + 1 };
+    if (action === 'start') {
+      usage.startedAt = Date.now();
+      usage.mode = mode;
+    } else usage.openedAt = Date.now();
+    this.data.usage = { ...this.data.usage, [id]: usage };
+    this.save();
+    return usage;
+  }
+
+  clearUsage() {
+    this.data.usage = {};
+    this.save();
+  }
+
   exportConfig() {
-    return JSON.stringify(this.data, null, 2);
+    const exportData = {
+      ...this.data,
+      projects: (this.data.projects || []).map((p) =>
+        p && typeof p.customIcon === 'string' && p.customIcon.startsWith(`${ICON_SCHEME}://`)
+          ? { ...p, customIcon: this.inlineIcon(p.customIcon) }
+          : p
+      ),
+      portfolioItems: (this.data.portfolioItems || []).map((p) => {
+        if (!p || typeof p !== 'object') return p;
+        const out =
+          typeof p.customIcon === 'string' && p.customIcon.startsWith(`${ICON_SCHEME}://`)
+            ? { ...p, customIcon: this.inlineIcon(p.customIcon) }
+            : { ...p };
+        const cachedReadme = this.getPortfolioReadme(p.id);
+        if (cachedReadme?.content) {
+          out.readme = cachedReadme.content;
+        }
+        return out;
+      })
+    };
+    delete exportData.usage;
+    return JSON.stringify(exportData, null, 2);
   }
 
   importConfig(jsonString) {
@@ -125,13 +1033,35 @@ class ConfigStore {
       if (!parsed || !Array.isArray(parsed.projects)) {
         throw new Error('导入的配置文件格式不正确，缺少 projects 列表');
       }
-      for (const p of parsed.projects) {
-        if (p && p.composePath) {
-          const idx = this.data.projects.findIndex((item) => item.id === p.id || item.composePath === p.composePath);
+      const replacedIcons = [];
+      for (const rawProj of parsed.projects) {
+        if (rawProj && (rawProj.composePath || rawProj.projectDir)) {
+          const p = { ...rawProj };
+          if (typeof p.customIcon === 'string') {
+            p.customIcon = this.externalizeIcon(p.id, p.customIcon);
+          }
+          const idx = this.data.projects.findIndex((item) => isSameProject(item, p));
           if (idx >= 0) {
+            const prevIcon = this.data.projects[idx].customIcon;
+            if (prevIcon && prevIcon !== p.customIcon) {
+              replacedIcons.push(prevIcon);
+            }
             this.data.projects[idx] = { ...this.data.projects[idx], ...p };
           } else {
             this.data.projects.push(p);
+          }
+        }
+      }
+      if (Array.isArray(parsed.portfolioItems)) {
+        for (const rawItem of parsed.portfolioItems) {
+          if (
+            rawItem &&
+            (rawItem.name || rawItem.appPath || rawItem.projectDir || rawItem.githubUrl || rawItem.linkedProjectId)
+          ) {
+            const res = this._mergePortfolioItemInternal(rawItem);
+            if (res.prevIcon && res.prevIcon !== res.item?.customIcon) {
+              replacedIcons.push(res.prevIcon);
+            }
           }
         }
       }
@@ -139,7 +1069,14 @@ class ConfigStore {
         this.data.settings = { ...this.data.settings, ...parsed.settings };
       }
       this.save();
-      return { success: true, count: this.data.projects.length };
+      for (const iconUri of replacedIcons) {
+        this.cleanupOrphanIcon(iconUri);
+      }
+      return {
+        success: true,
+        count: this.data.projects.length,
+        portfolioCount: this.getPortfolioItems().length
+      };
     } catch (err) {
       throw new Error(`配置文件导入解析失败: ${err.message}`);
     }

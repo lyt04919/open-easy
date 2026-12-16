@@ -77,3 +77,52 @@ test('ConfigStore exports valid JSON and imports with merging', () => {
   } catch {}
 });
 
+test('ConfigStore preserves multiple local-only projects without composePath across addProject and importConfig', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-local-store-'));
+  const cfgPath1 = path.join(tmpDir, 'store1.json');
+  const cfgPath2 = path.join(tmpDir, 'store2.json');
+
+  try {
+    const store1 = new ConfigStore(cfgPath1);
+    store1.addProject({
+      id: 'local_app_1',
+      name: 'Local App One',
+      composePath: '',
+      projectDir: '/tmp/projects/local-one',
+      devCommand: 'pnpm dev',
+      launchMode: 'local'
+    });
+    store1.addProject({
+      id: 'local_app_2',
+      name: 'Local App Two',
+      composePath: '',
+      projectDir: '/tmp/projects/local-two',
+      devCommand: 'python3 app.py',
+      launchMode: 'local'
+    });
+
+    assert.strictEqual(store1.getProjects().length, 2, 'second local-only project must not overwrite the first');
+
+    // Re-adding an existing projectDir merges instead of duplicating
+    store1.addProject({
+      id: 'local_app_2_alias',
+      name: 'Local App Two Updated',
+      composePath: '',
+      projectDir: '/tmp/projects/local-two',
+      devCommand: 'python3 main.py',
+      launchMode: 'local'
+    });
+    assert.strictEqual(store1.getProjects().length, 2, 'matching projectDir should update in place');
+
+    const exported = store1.exportConfig();
+    const store2 = new ConfigStore(cfgPath2);
+    const imported = store2.importConfig(exported);
+    assert.strictEqual(imported.success, true);
+    assert.strictEqual(imported.count, 2, 'importConfig must restore local-only projects without composePath');
+    assert.strictEqual(store2.getProjects().some((p) => p.projectDir === '/tmp/projects/local-one'), true);
+    assert.strictEqual(store2.getProjects().some((p) => p.projectDir === '/tmp/projects/local-two'), true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

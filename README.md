@@ -47,7 +47,7 @@
 
 ## ✨ 核心特性
 
-- 🍏 **Apple Clean Studio 原生质感**：780×560 原生毛玻璃窗口（`#fbfbfd`），交通灯无缝内嵌，Squircle 苹果圆角高光图标；
+- 🍏 **Apple Clean Studio 原生质感**：880×620（最小 780×540）原生毛玻璃窗口（`#f6f4ee` / 深色曜石 `#121214`），交通灯无缝内嵌，Squircle 苹果圆角高光图标；
 - ⚡ **OrbStack 自动免开机感知与自愈 (Auto-Healing)**：
   - 启动项目前自动检查 Docker 引擎；
   - 若 OrbStack 处于关闭或休眠状态，**自动无感在后台静默唤醒** (`orb start` / `open -g -a OrbStack`)；
@@ -84,11 +84,12 @@ flowchart TD
     end
 
     subgraph CoreServices ["主进程核心服务 (Node.js)"]
-        OrbMgr["OrbManager (自愈唤醒 / Compose 编排 / 内存监控)"]
+        OrbMgr["OrbManager (自愈唤醒 / Compose 生命周期 / 资源采样)"]
+        ComposeParse["ComposeParser (YAML 1.2 解析 / .env 插值与缓存联动)"]
         Health["HealthChecker (HTTP/TCP 探针轮询)"]
-        PortDiag["PortDiagnostics (lsof 端口冲突检测与释放)"]
-        Store["ConfigStore (~/.open-easy/config.json 持久化)"]
-        Launcher["EditorOpener (VS Code / 终端 / 浏览器联动)"]
+        PortDiag["PortDiagnostics (lsof 端口冲突检测与防误杀释放)"]
+        Store["ConfigStore (~/.open-easy/config.json 原子写持久化)"]
+        Launcher["EditorOpener (VS Code / 终端 / 浏览器安全联动)"]
     end
 
     subgraph System ["macOS 系统与容器底层"]
@@ -154,20 +155,27 @@ npm run package:dmg
 ```text
 open-easy/
 ├── .github/
-│   └── workflows/release.yml    # GitHub Actions 自动化多架构 DMG/ZIP 发布流水线
+│   └── workflows/
+│       ├── ci.yml               # 双架构自动化测试与前端构建流水线
+│       └── release.yml          # GitHub Actions 自动化多架构 DMG/ZIP 发布流水线
 ├── build/
 │   ├── icon.icns                # 1024×1024 高清 macOS 原生应用图标
 │   └── icon.png                 # 高清预览图标
+├── shared/
+│   └── databaseHelper.js        # 前后端共享数据库微服务识别与 URI 构建
 ├── electron/
-│   ├── main.js                  # Electron 主进程入口与 IPC 通信调度
+│   ├── main.js                  # Electron 主进程入口、单实例锁、Docker Events 与 IPC 调度
 │   ├── preload.cjs              # 安全 ContextBridge 预加载桥接
 │   └── services/
 │       ├── orbManager.js        # OrbStack 自愈唤醒与 Compose 容器生命周期管理
+│       ├── composeParser.js     # YAML 1.2 Compose 解析器与环境变量插值缓存
+│       ├── dbTransfer.js        # 基于流式管道的 SQL 导出与还原引擎
 │       ├── healthChecker.js     # 前端服务毫秒级轮询探针
-│       ├── portDiagnostics.js   # lsof 端口冲突检测与进程释放
-│       ├── databaseHelper.js    # 数据库连接探测、备份与交互终端
-│       ├── editorOpener.js      # VS Code / Cursor / 终端 / 访达系统联动
-│       └── store.js             # 用户配置持久化存储服务
+│       ├── portDiagnostics.js   # lsof 端口冲突检测与防误杀进程释放
+│       ├── databaseHelper.js    # 数据库识别共享模块导出
+│       ├── editorOpener.js      # VS Code / Cursor / 终端 / 访达安全联动
+│       ├── securityUtils.js     # URL 协议白名单、运行态判定与凭证脱敏工具
+│       └── store.js             # 用户配置原子写入与损坏备份存储服务
 ├── src/
 │   ├── components/
 │   │   ├── Header.vue           # 顶部原生磨砂标题栏、快捷搜索与窗口控制
@@ -178,7 +186,8 @@ open-easy/
 │   │   ├── PortManagerView.vue  # 全局端口占用与冲突诊断监控抽屉
 │   │   ├── OrbStackSyncModal.vue# OrbStack 已部署容器一键快速同步抽屉
 │   │   ├── SettingsModal.vue    # 原生比例应用设置偏好弹窗
-│   │   └── detail/              # 详情弹窗微服务清单、日志流与终端面板
+│   │   └── detail/              # 服务清单、数据库、便签、日志流、.env 编辑与运维抽屉
+│   ├── composables/             # 主题切换与全局键盘导航逻辑抽离
 │   ├── App.vue                  # 客户端主页面与核心状态管理
 │   ├── main.js                  # Vue 应用挂载入口
 │   └── style.css                # Tailwind 与原生毛玻璃质感
@@ -186,7 +195,7 @@ open-easy/
 │   ├── build-mac-app.sh         # macOS 原生 Open-Easy.app 组装与本地安装脚本
 │   ├── package-dmg.sh           # DMG 磁盘映像与便携 ZIP 自动化打包脚本
 │   └── generate-icon.py         # 图标自动合成与多分辨率 ICNS 编译脚本
-├── tests/                       # 自动化单元测试套件 (50 个单元测试通过)
+├── tests/                       # 自动化单元测试与 IPC 契约测试套件
 ├── LICENSE                      # MIT 开源协议
 ├── package.json                 # 依赖配置与打包脚本
 └── vite.config.js               # Vite 前端构建配置
@@ -194,12 +203,13 @@ open-easy/
 
 ---
 
-## 🗺️ 后续迭代规划 (Roadmap)
+## 🗺️ 迭代规划 (Roadmap)
 
-- [ ] **全局快捷键一键唤起**：支持 `⌥ + Space` 类似 Raycast / Spotlight 随时呼出工作台面板，按键盘秒级直达项目；
-- [ ] **详情页内置实时控制台日志 (Live Logs)**：无需切换终端，在详情弹窗内直接流式查看前后端容器的实时彩色运行日志；
-- [ ] **容器轻量资源监控**：详情页集成微型 CPU 占用率与内存波形条（Sparkline）；
-- [ ] **自定义应用图标定制**：支持上传本地图片或选择自定义 Emoji 作为项目图标。
+- [x] **全局快捷键一键唤起**：支持 `⌘ + Shift + O` 全局随时呼出/隐藏工作台面板，支持键盘方向键与回车/空格直达项目；
+- [x] **详情页内置实时控制台日志 (Live Logs)**：在详情弹窗内流式查看前后端容器的实时 ANSI 彩色运行日志、支持关键字与微服务筛选及导出；
+- [x] **容器轻量资源监控**：详情页与顶栏 Bento 集成实时 CPU 占用率与内存消耗监控；
+- [x] **自定义应用图标定制**：支持技术栈预设、Emoji 与本地图片裁剪（WebP 压缩）作为项目图标；
+- [ ] **Windows / Docker Desktop 原生深度适配**：进一步扩展跨平台窗口托盘与 WSL2 引擎自愈能力。
 
 ---
 

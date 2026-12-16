@@ -7,12 +7,15 @@ export default {
   ],
   theme: {
     extend: {
-      colors: {
-        studio: {
-          bg: '#fbfbfd',
-          subtle: '#f4f4f6',
-          border: 'rgba(0, 0, 0, 0.08)'
-        }
+      boxShadow: {
+        '2xs': '0 1px 1px 0 rgb(0 0 0 / 0.04)',
+        'xs': '0 1px 2px 0 rgb(0 0 0 / 0.05)'
+      },
+      backdropBlur: {
+        '2xs': '2px'
+      },
+      scale: {
+        '98': '.98'
       }
     },
   },

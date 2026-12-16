@@ -3,24 +3,31 @@
     class="fixed inset-0 z-50 bg-black/50 backdrop-blur-md flex items-center justify-center p-4 select-none window-no-drag"
     @click.self="$emit('close')"
   >
-    <div class="bg-white dark:bg-[#18181b] rounded-3xl shadow-[0_25px_80px_rgba(0,0,0,0.35)] dark:shadow-[0_25px_80px_rgba(0,0,0,0.8)] border border-zinc-200/90 dark:border-zinc-700/80 p-6 w-[560px] modal-animate text-zinc-800 dark:text-zinc-100 relative">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="添加项目与同步"
+      class="oil-modal-card bg-white dark:bg-[#18181b] rounded-3xl shadow-[0_25px_80px_rgba(0,0,0,0.35)] dark:shadow-[0_25px_80px_rgba(0,0,0,0.8)] border border-zinc-200/90 dark:border-zinc-700/80 p-6 w-full max-w-[560px] text-zinc-800 dark:text-zinc-100 relative"
+    >
       <!-- Close Button -->
       <button
         @click="$emit('close')"
-        class="absolute top-4 right-4 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 w-7 h-7 rounded-full flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+        class="oil-btn absolute top-4 right-4 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200 w-7 h-7 rounded-full flex items-center justify-center hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
+        title="关闭"
+        aria-label="关闭窗口"
       >
-        ✕
+        <X :size="15" />
       </button>
 
       <!-- Top Header -->
       <div class="flex items-center justify-between mb-3 pr-6">
         <div class="flex items-center space-x-2.5">
           <div class="w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/20 font-bold text-sm">
-            ⚡
+            <Zap :size="16" />
           </div>
           <div>
             <h2 class="text-base font-bold text-zinc-900 dark:text-zinc-100 leading-tight">添加项目与同步</h2>
-            <p class="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">从本地文件夹导入或直接从 OrbStack 读取已部署项目</p>
+            <p class="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5">导入任意本地开发目录（Node / Python / Go）或同步 OrbStack 项目</p>
           </div>
         </div>
       </div>
@@ -29,11 +36,11 @@
       <div class="mb-3">
         <button
           @click="$emit('open-finder-import')"
-          class="w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-500/50 hover:border-emerald-500 bg-emerald-50/50 hover:bg-emerald-50 dark:bg-emerald-950/20 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 transition-all flex items-center justify-center space-x-2 font-medium text-xs shadow-xs cursor-pointer active:scale-[0.99]"
+          class="oil-btn w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-500/50 hover:border-emerald-500 bg-emerald-50/50 hover:bg-emerald-50 dark:bg-emerald-950/20 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center space-x-2 font-medium text-xs shadow-xs cursor-pointer"
         >
-          <span class="text-base">📁</span>
+          <FolderPlus :size="16" class="shrink-0" />
           <span class="font-bold">从本地文件夹选择导入...</span>
-          <span class="text-[11px] opacity-75 font-normal">(支持自动解析 docker-compose.yml)</span>
+          <span class="text-[11px] opacity-80 font-normal">(自动识别 Dev 命令与 docker-compose.yml)</span>
         </button>
       </div>
 
@@ -46,17 +53,17 @@
           <button
             @click="fetchDeployed"
             :disabled="loading"
-            class="px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-lg font-medium transition-colors flex items-center space-x-1 cursor-pointer"
+            class="oil-btn px-2.5 py-1 bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-700 dark:text-zinc-200 rounded-lg font-medium flex items-center space-x-1 cursor-pointer"
           >
-            <span :class="{ 'animate-spin': loading }">🔄</span>
+            <RefreshCw :size="12" :class="{ 'animate-spin': loading }" />
             <span>刷新</span>
           </button>
           <button
             v-if="unaddedCount > 0"
             @click="addAllUnadded"
-            class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg shadow-xs transition-colors flex items-center space-x-1 cursor-pointer"
+            class="oil-btn px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-medium rounded-lg shadow-xs flex items-center space-x-1 cursor-pointer"
           >
-            <span>⚡</span>
+            <Zap :size="12" />
             <span>一键全部添加 ({{ unaddedCount }})</span>
           </button>
         </div>
@@ -65,19 +72,16 @@
       <!-- Projects List -->
       <div class="max-h-[300px] overflow-y-auto space-y-2 pr-1">
         <!-- Loading State -->
-        <div v-if="loading" class="py-12 flex flex-col items-center justify-center text-zinc-400 space-y-2">
-          <svg class="animate-spin h-6 w-6 text-emerald-600" viewBox="0 0 24 24" fill="none">
-            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z"></path>
-          </svg>
+        <div v-if="loading" class="py-12 flex flex-col items-center justify-center text-zinc-500 dark:text-zinc-400 space-y-2">
+          <Loader2 class="w-5 h-5 animate-spin text-emerald-600" />
           <span class="text-xs">正在从 OrbStack 底层读取已部署项目...</span>
         </div>
 
         <!-- Empty State -->
-        <div v-else-if="deployedProjects.length === 0" class="py-12 flex flex-col items-center justify-center text-zinc-400 space-y-1 text-xs">
-          <span class="text-2xl mb-1">📦</span>
+        <div v-else-if="deployedProjects.length === 0" class="py-12 flex flex-col items-center justify-center text-zinc-500 dark:text-zinc-400 space-y-1.5 text-xs">
+          <Package :size="28" class="text-zinc-400 dark:text-zinc-600 mb-1" />
           <span>OrbStack 中暂无已部署的 Compose 项目</span>
-          <span class="text-[11px] text-zinc-400">请先在本地终端或 OrbStack 中运行过 docker compose</span>
+          <span class="text-[11px] text-zinc-500 dark:text-zinc-400">请先在本地终端或 OrbStack 中运行过 docker compose</span>
         </div>
 
         <!-- Project Cards -->
@@ -101,18 +105,19 @@
               <div class="flex items-center space-x-2">
                 <span class="font-bold text-xs text-zinc-900 dark:text-zinc-100 truncate">{{ p.name }}</span>
                 <span
-                  class="px-1.5 py-0.2 rounded-full text-[9px] font-medium"
+                  class="px-1.5 py-0.5 rounded-full text-[11px] leading-none font-medium inline-flex items-center space-x-1"
                   :class="p.status === 'running' 
                     ? 'bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300' 
-                    : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300'"
+                    : 'bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-300'"
                 >
-                  {{ p.status === 'running' ? '● 运行中' : '⚪ 已休眠' }}
+                  <span class="w-1.5 h-1.5 rounded-full" :class="p.status === 'running' ? 'bg-emerald-500' : 'bg-zinc-400'"></span>
+                  <span>{{ p.status === 'running' ? '运行中' : '已休眠' }}</span>
                 </span>
-                <span v-if="p.frontendPort" class="font-mono text-[10px] text-zinc-500 dark:text-zinc-400">
+                <span v-if="p.frontendPort" class="font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                   :{{ p.frontendPort }}
                 </span>
               </div>
-              <p class="text-[10px] text-zinc-400 font-mono truncate mt-0.5" :title="p.composePath">
+              <p class="text-[11px] text-zinc-500 dark:text-zinc-400 font-mono truncate mt-0.5" :title="p.composePath">
                 {{ p.composePath }}
               </p>
             </div>
@@ -124,15 +129,15 @@
               v-if="isAlreadyAdded(p)"
               class="px-2.5 py-1 text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200/80 dark:border-emerald-800 rounded-lg text-xs font-medium flex items-center space-x-1"
             >
-              <span>✓</span>
+              <Check :size="12" />
               <span>已在工作台</span>
             </span>
             <button
               v-else
               @click="addSingle(p)"
-              class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium transition-all shadow-xs flex items-center space-x-1 cursor-pointer"
+              class="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-medium oil-btn shadow-xs flex items-center space-x-1 cursor-pointer"
             >
-              <span>＋</span>
+              <Plus :size="12" />
               <span>添加</span>
             </button>
           </div>
@@ -140,7 +145,7 @@
       </div>
 
       <!-- Bottom Fallback / Help -->
-      <div class="mt-4 pt-3 border-t border-zinc-200/60 dark:border-zinc-800 flex items-center justify-between text-[11px] text-zinc-400">
+      <div class="mt-4 pt-3 border-t border-zinc-200/60 dark:border-zinc-800 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
         <span>快捷提示: 按 ESC 键关闭</span>
       </div>
     </div>
@@ -149,6 +154,7 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue';
+import { X, Zap, FolderPlus, RefreshCw, Loader2, Package, Check, Plus } from 'lucide-vue-next';
 import TechIcon from './TechIcon.vue';
 import { getTechGradient } from '../utils/techPresets.js';
 

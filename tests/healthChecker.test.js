@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert';
 import http from 'node:http';
-import { waitForReady, pingRoute } from '../electron/services/healthChecker.js';
+import { waitForReady, pingRoute, probeLocalReadiness } from '../electron/services/healthChecker.js';
 
 test('waitForReady successfully detects HTTP server ready', async () => {
   const server = http.createServer((req, res) => {
@@ -51,3 +51,21 @@ test('pingRoute returns ok: false for dead port', async () => {
   assert.ok(res.error);
 });
 
+
+test('strict readiness preserves the health path and query and waits for HTTP success', async () => {
+  let healthy = false;
+  const server = http.createServer((req, res) => {
+    res.statusCode = req.url === '/ready?check=db' ? (healthy ? 200 : 503) : 404;
+    res.end();
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/ready?check=db`;
+    assert.equal(await probeLocalReadiness(url, 500, { strict: true }), false);
+    assert.equal((await pingRoute(url)).statusCode, 503);
+    healthy = true;
+    assert.equal(await probeLocalReadiness(url, 500, { strict: true }), true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

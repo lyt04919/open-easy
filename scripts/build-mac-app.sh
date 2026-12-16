@@ -46,13 +46,17 @@ mkdir -p "$APP_RES"
 cp package.json "$APP_RES/"
 cp -R dist "$APP_RES/"
 cp -R electron "$APP_RES/"
-mkdir -p "$APP_RES/src"
-cp -R src/utils "$APP_RES/src/"
+cp -R shared "$APP_RES/"
+if [ -f "build/icon.png" ]; then
+  mkdir -p "$APP_RES/build"
+  cp "build/icon.png" "$APP_RES/build/icon.png"
+fi
 
-# 拷贝必要的运行时 node_modules
+# 拷贝主进程实际所需的运行时依赖 (yaml 解析器)
 mkdir -p "$APP_RES/node_modules"
-cp -R node_modules/vue "$APP_RES/node_modules/"
-cp -R node_modules/@vue "$APP_RES/node_modules/"
+if [ -d "node_modules/yaml" ]; then
+  cp -R node_modules/yaml "$APP_RES/node_modules/"
+fi
 
 echo "🔐 5. 给予 macOS 本地临时签名 (Ad-hoc Sign)..."
 codesign --force --deep --sign - "$APP_DIR"
@@ -81,6 +85,9 @@ else
   # 刷新 macOS Launch Services 缓存，让启动台和聚焦搜索立刻索引该应用
   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$INSTALLED_PATH" || true
   touch "$INSTALLED_PATH"
+
+  # 清理 release 目录内的构建副本，避免 Spotlight / Launch Services 出现双份 Open-Easy.app
+  rm -rf "$APP_DIR"
 
   echo "✨ 打包并安装成功！应用路径: $INSTALLED_PATH"
   echo "您可以在【启动台】(Launchpad)、【访达 -> 应用程序】或使用【聚焦搜索】(Spotlight 敲 Cmd+Space) 直接搜索 Open-Easy 点击启动！"
