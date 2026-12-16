@@ -229,6 +229,18 @@ function frameworkConfig(role, read, env, framework) {
   return null;
 }
 
+export function invalidatePortCache(projectDir) {
+  if (!projectDir) return cache.clear();
+  cache.delete(path.resolve(projectDir));
+  try { cache.delete(fs.realpathSync(projectDir)); } catch {}
+}
+
+// Accept only a literal leading cwd change, never evaluate shell syntax.
+export function splitPortCommand(command = '', cwd = '.') {
+  const cd = command.match(/^cd\s+(?:"([^"$`\\]+)"|'([^']+)'|([\w./-]+))\s*&&\s*/);
+  return { cwd: path.resolve(cwd, cd ? cd[1] ?? cd[2] ?? cd[3] : '.'), body: command.slice(cd?.[0].length || 0).trim() };
+}
+
 function signature(file) {
   try {
     const stat = fs.statSync(file);

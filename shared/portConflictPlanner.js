@@ -21,10 +21,14 @@ export function commandRoles(command = '') {
   return roles;
 }
 
+export function isRoleOverridable(support) {
+  return ['cli+env', 'env-only', 'file-writeback', 'env', 'file'].includes(support);
+}
+
 function expectedLocalRoles(item) {
   if (Array.isArray(item.activeRoles)) return item.activeRoles;
-  const available = roles.filter((role) => item[`${role}Dir`] || valid(item[`${role}Port`]) ||
-    valid(item[`detected${suffix(role)}`]) || valid(item[`custom${suffix(role)}`]));
+  const available = roles.filter((role) => item.rolePresence?.[role] !== 'absent' && (item[`${role}Dir`] || valid(item[`${role}Port`]) ||
+    valid(item[`detected${suffix(role)}`]) || valid(item[`custom${suffix(role)}`])));
   const command = String(item.devCommand || '').trim();
   if (!command) return available;
   const cd = command.match(/^cd\s+(['"]?)([^'"]+?)\1\s*&&\s*/);
@@ -52,29 +56,29 @@ export function getEffectiveBindings(item) {
   const represented = new Set();
   if (docker || hybrid) {
     for (const service of item.parsedServices || []) {
-      const role = roles.find((r) => item[`${r}ServiceName`] === service.name ||
-        (!item[`${r}ServiceName`] && service.role === r && !represented.has(r)));
+      const role = roles.find((r) => item.rolePresence?.[r] !== 'absent' && (item[`${r}ServiceName`] === service.name ||
+        (!item[`${r}ServiceName`] && service.role === r && !represented.has(r))));
       const middleware = service.role === 'middleware' || item.middlewareServices?.includes(service.name) ||
         item.databases?.some((db) => db.service === service.name);
       if (hybrid && !middleware) continue;
-      const override = role && item.composePortSupport?.[role] === 'env' ? item[`custom${suffix(role)}`] : null;
+      const override = role && (item.composePortSupport?.[role] === 'env' || item.composeRuntimeOverrides?.[role]) ? item[`custom${suffix(role)}`] : null;
       const primary = service.ports?.find((p) => !p.isDynamic && (valid(p.host) || (valid(override) && p.envVar)));
       for (const mapping of service.ports || []) {
         if (valid(mapping.host)) servicePorts.add(mapping.host);
         const side = docker && mapping === primary && role;
         if (side) represented.add(side);
-        const overridable = Boolean(side && item.composePortSupport?.[side] === 'env');
-        const port = (overridable ? item[`custom${suffix(side)}`] : null) ?? mapping.host;
+        const overridable = Boolean(side && isRoleOverridable(item.composePortSupport?.[side]));
+        const port = (side ? override : null) ?? mapping.host;
         if (valid(port)) result.push({ port, role: side || (middleware ? 'middleware' : 'compose'), source: service.name, overridable });
       }
     }
     if (docker) {
       for (const role of roles) {
-        if (represented.has(role)) continue;
-        const overridable = item.composePortSupport?.[role] === 'env';
+        if (represented.has(role) || item.rolePresence?.[role] === 'absent') continue;
+        const overridable = isRoleOverridable(item.composePortSupport?.[role]);
         const baseline = item[`detected${suffix(role)}`] ?? item[`${role}Port`];
         if (valid(baseline)) servicePorts.add(baseline);
-        const port = (overridable ? item[`custom${suffix(role)}`] : null) ?? baseline;
+        const port = (item.composePortSupport?.[role] === 'env' || item.composeRuntimeOverrides?.[role] ? item[`custom${suffix(role)}`] : null) ?? baseline;
         if (valid(port)) result.push({ port, role, source: item.portSources?.[role] || 'compose', overridable });
       }
       for (const port of item.hostPorts || []) {
@@ -83,12 +87,12 @@ export function getEffectiveBindings(item) {
       return result;
     }
   }
-  if (Array.isArray(item.localBindings)) return [...result, ...item.localBindings];
+  if (Array.isArray(item.localBindings)) return [...result, ...item.localBindings.filter(b => item.rolePresence?.[b.role] !== 'absent')];
   for (const role of expectedLocalRoles(item)) {
-    if (!roles.includes(role)) continue;
+    if (!roles.includes(role) || item.rolePresence?.[role] === 'absent') continue;
     const support = item.localOverrideSupport?.[role];
-    const overridable = support !== 'unsupported' && support !== 'none';
-    const port = (overridable ? item[`custom${suffix(role)}`] : null) ?? item[`detected${suffix(role)}`] ?? item[`${role}Port`];
+    const overridable = support === undefined || isRoleOverridable(support);
+    const port = (overridable && support !== 'file-writeback' ? item[`custom${suffix(role)}`] : null) ?? item[`detected${suffix(role)}`] ?? item[`${role}Port`];
     if (valid(port)) result.push({ port, role, source: item.portSources?.[role] || 'local', overridable });
   }
   return result;

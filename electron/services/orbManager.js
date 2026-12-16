@@ -533,11 +533,25 @@ async function composeContainers(file, overrideFile, args, extraEnv) {
   return stdout.startsWith('[') ? JSON.parse(stdout) : stdout.split('\n').map((line) => JSON.parse(line));
 }
 
-export async function composePublishesEndpoint(file, overrideFile, { host, port }, extraEnv) {
+export async function composeRunningPublications(file, overrideFile, extraEnv) {
+  const containers = await composeContainers(file, overrideFile, ['--status', 'running', '--orphans=false'], extraEnv);
+  const services = Object.create(null);
+  for (const container of containers) {
+    if (container.State !== 'running' || !container.Service) continue;
+    const ports = services[container.Service] ||= [];
+    for (const item of container.Publishers || []) {
+      if (!item.PublishedPort) continue;
+      ports.push({ host: item.PublishedPort, container: item.TargetPort, hostIp: item.URL, protocol: item.Protocol });
+    }
+  }
+  return services;
+}
+
+export async function composePublishesEndpoint(file, overrideFile, { host, port, serviceName }, extraEnv) {
   const containers = await composeContainers(file, overrideFile, ['--status', 'running', '--orphans=false'], extraEnv);
   const addresses = host === 'localhost' ? ['127.0.0.1', '::1'] : [host.replace(/^\[|\]$/g, '')];
   return containers.some((container) =>
-    isContainerForReadiness(container) &&
+    isContainerForReadiness(container) && (!serviceName || container.Service === serviceName) &&
     container.Publishers?.some((item) =>
       item.Protocol === 'tcp' && item.PublishedPort === port &&
       (item.URL === '0.0.0.0' && addresses.includes('127.0.0.1') ||
