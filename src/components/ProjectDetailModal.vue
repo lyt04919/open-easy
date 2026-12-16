@@ -234,7 +234,7 @@
       </div>
 
       <!-- Scrollable Tab Body -->
-      <div class="flex-1 overflow-y-auto pr-1 space-y-3">
+      <div ref="detailBody" class="flex-1 overflow-y-auto pr-1 space-y-3">
         <div
           v-if="project.configMissing"
           class="px-3 py-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/50 rounded-xl flex items-center justify-between text-xs"
@@ -545,6 +545,16 @@
 
         <!-- TAB 2: Settings (Basics + Collapsible Accordions) -->
         <div v-else-if="activeTab === 'settings'" class="space-y-3">
+          <PortConfiguration
+            v-if="project.projectType !== 'app'"
+            :key="project.id"
+            :item="project"
+            :projects="projects"
+            :portfolio-items="portfolioItems"
+            :save="updates => saveConfig({ id: project.id, updates })"
+            :restart="() => emit('restart-project', project)"
+          />
+
           <!-- Compact Single-Line Dev Command (configured inside Settings) -->
           <div v-if="isDevGroup" class="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/70 dark:border-zinc-700/60 px-3 py-2 space-y-2">
             <div class="flex items-center justify-between gap-2 text-xs">
@@ -613,16 +623,6 @@
               @update="emit('update-config', { id: project.id, updates: $event })"
             />
           </div>
-
-          <PortConfiguration
-            v-if="project.projectType !== 'app'"
-            :key="project.id"
-            :item="project"
-            :projects="projects"
-            :portfolio-items="portfolioItems"
-            :save="updates => saveConfig({ id: project.id, updates })"
-            :restart="() => emit('restart-project', project)"
-          />
 
           <!-- Tags -->
           <div class="space-y-1.5">
@@ -966,6 +966,8 @@ const tabs = [
 ];
 
 const activeTab = ref('run');
+const detailBody = ref(null);
+watch(activeTab, () => { if (detailBody.value) detailBody.value.scrollTop = 0; }, { flush: 'post' });
 const showLogs = ref(false);
 const activeTabIndex = computed(() => {
   const idx = tabs.findIndex((t) => t.id === activeTab.value);

@@ -314,7 +314,11 @@
     </div>
     <div v-if="envItem" class="fixed inset-8 overflow-auto z-[100] bg-white dark:bg-zinc-900 shadow-xl rounded-xl p-4"><button @click="envItem = null">关闭</button><EnvEditorDrawer :project="envItem" :show="true" @close="envItem = null" @toast="toast" /></div>
     <div v-if="logItem" class="fixed inset-x-6 bottom-10 z-[100] bg-white dark:bg-zinc-900 shadow-xl rounded-xl p-4"><button @click="logItem = null">关闭日志</button><LogsDrawer :project="logItem" :show="true" @close="logItem = null" /></div>
-    <LaunchFeedback :jobs="jobs" :selected="visibleId" :owner="conflictOwner" @select="visibleId = $event" @dismiss="dismiss" @action="jobAction" />
+    <LaunchFeedback
+      :jobs="jobs" :selected="visibleId" :owner="conflictOwner"
+      :projects="projects" :portfolio-items="portfolioItems" :conflicts="conflicts" :busy="recoveringJobs.has(visibleId)"
+      @select="visibleId = $event" @dismiss="dismiss" @action="jobAction"
+    />
 
     <!-- Project Detail Modal (Compact 2-Tab Window) -->
     <Transition name="oil-modal">
@@ -324,7 +328,7 @@
         :projects="projects"
         :portfolio-items="portfolioItems"
         :save-config="handleUpdateConfig"
-        :conflict-info="conflicts[selectedProject.frontendPort]"
+        :conflict-info="getProjectConflicts(selectedProject).find(({ port }) => port === selectedProject.frontendPort)"
         :conflicts-list="getProjectConflicts(selectedProject)"
         :is-stopping="stoppingProjectIds.has(selectedProject.id)"
         :starting-text="projectProgressText[selectedProject.id] || startingText"
@@ -359,6 +363,7 @@
       <PortfolioDetailModal
         v-if="selectedPortfolioItem"
         :item="selectedPortfolioItem"
+        :focus-ports="portfolioFocusPorts"
         :projects="projects"
         :portfolio-items="portfolioItems"
         :save-config="handleUpdatePortfolioItem"
@@ -445,7 +450,7 @@
       <div
         v-if="contextMenu.visible && contextMenu.project"
         class="fixed z-50 w-52 bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-zinc-200/90 dark:border-zinc-700/80 rounded-2xl shadow-2xl p-1.5 text-xs text-zinc-700 dark:text-zinc-200 select-none"
-        :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }"
+        :style="{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px`, maxHeight: `calc(100vh - ${contextMenu.y + 10}px)`, overflowY: 'auto' }"
         @click.stop
       >
         <div class="px-2.5 py-1.5 text-[11px] font-semibold text-zinc-500 dark:text-zinc-400 truncate border-b border-zinc-100 dark:border-zinc-800 mb-1">
@@ -512,6 +517,24 @@
           <span>重启项目</span>
         </button>
 
+        <div class="my-1 border-y border-zinc-200/80 dark:border-zinc-700/80 py-1 font-semibold text-emerald-800 dark:text-emerald-300">
+          <button
+            @click="runMenuAction(() => openDetail(contextMenu.project, 'run'))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-emerald-500/10 flex items-center gap-2 cursor-pointer"
+          >
+            <ScrollText :size="12" class="shrink-0" />
+            <span>查看详情</span>
+          </button>
+          <button
+            v-if="contextMenu.project.projectType !== 'app'"
+            @click="runMenuAction(() => openDetail(contextMenu.project, 'settings'))"
+            class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-emerald-500/10 flex items-center gap-2 cursor-pointer"
+          >
+            <Settings :size="12" class="shrink-0" />
+            <span>端口与启动设置</span>
+          </button>
+        </div>
+
         <button
           v-if="contextMenu.project.configMissing"
           @click="runMenuAction(() => handleRelocateProject(contextMenu.project))"
@@ -528,14 +551,6 @@
         >
           <Globe :size="12" class="text-zinc-500 shrink-0" />
           <span>在浏览器打开</span>
-        </button>
-
-        <button
-          @click="runMenuAction(() => openDetail(contextMenu.project, 'run'))"
-          class="oil-btn w-full px-2.5 py-1.5 rounded-xl text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 flex items-center gap-2 cursor-pointer"
-        >
-          <ScrollText :size="12" class="text-zinc-500 shrink-0" />
-          <span>查看项目详情</span>
         </button>
 
         <button
@@ -759,7 +774,7 @@ import CommandPalette from './components/CommandPalette.vue';
 import SystemPruneModal from './components/SystemPruneModal.vue';
 import { useTheme } from './composables/useTheme.js';
 import { useKeyboardNav } from './composables/useKeyboardNav.js';
-import { bindingPorts } from './utils/portConfiguration.js';
+import { bindingPorts, parsePortDraft, portRetryOccupiedSet, portRoles, resolvePortConflictTarget } from './utils/portConfiguration.js';
 import { stagger as staggerRows } from './utils/motionKit.js';
 
 const ProjectDetailModal = defineAsyncComponent(() => import('./components/ProjectDetailModal.vue'));
@@ -990,6 +1005,7 @@ const keyboardNavActive = ref(false);
 
 const portfolioItems = ref([]);
 const selectedPortfolioId = ref(null);
+const portfolioFocusPorts = ref(false);
 const selectedPortfolioItem = computed(() => portfolioItems.value.find((p) => p.id === selectedPortfolioId.value) || null);
 const showAddPortfolioModal = ref(false);
 const addPortfolioInitialTab = ref('sync');
@@ -1050,6 +1066,7 @@ const pinnedProjectsCount = computed(() => projects.value.filter((p) => p.pinned
 
 const usage = ref({});
 const { jobs, visibleId, begin, progress, finish, dismiss, reconcile } = useLaunchFeedback();
+const recoveringJobs = ref(new Set());
 const LogsDrawer = defineAsyncComponent(() => import('./components/detail/LogsDrawer.vue'));
 const logItem = ref(null);
 const portfolioView = ref(null);
@@ -1162,18 +1179,53 @@ const conflictOwner = computed(() => {
     (conflict.pid && p.devPid === conflict.pid));
 });
 
-async function jobAction(action) {
+async function jobAction(action, { role, port } = {}) {
   const job = jobs.value[visibleId.value];
-  if (!job) return;
+  if (!job || recoveringJobs.value.has(job.id)) return;
   const p = catalog.value.find(item => item.key === job.id) || job.project;
   switch (action) {
+    case 'switch-port':
+    case 'switch-docker': {
+      if (job.state !== 'failed') return;
+      recoveringJobs.value.add(job.id);
+      try {
+        if (action === 'switch-docker') {
+          if (job.problem?.kind === 'config' && (p.hasCompose || p.composePath)) return await handleStartInMode(p, 'docker');
+          return;
+        }
+        const selected = portRoles.find(entry => entry.id === role);
+        const newPort = parsePortDraft(port);
+        if (job.problem?.kind !== 'port' || !selected || !newPort) return;
+        const attemptedProject = { ...job.project, launchMode: job.options?.launchMode || job.project.launchMode };
+        const target = resolvePortConflictTarget(attemptedProject, job.conflict, job.error);
+        if (!target.ambiguous && role !== target.role) return;
+        const chosen = resolvePortConflictTarget(attemptedProject, { ...job.conflict, role }, job.error);
+        const occupied = portRetryOccupiedSet(projects.value, portfolioItems.value, conflicts.value, target.conflictPort);
+        if (!chosen.overridable || chosen.currentPort === newPort || occupied.has(newPort)) return;
+        const save = p.portfolio ? handleUpdatePortfolioItem : handleUpdateConfig;
+        if (!await save({ id: p.id, updates: { [selected.custom]: newPort } })) return;
+        const latest = (p.portfolio ? portfolioItems.value : projects.value).find(item => item.id === p.id);
+        if (latest?.[selected.custom] !== newPort) {
+          toast('⚠️', '尚未读取到最新端口配置，请确认端口设置后重试');
+          return;
+        }
+        // A dismissed/replaced job must not initiate a new launch after the save.
+        if (jobs.value[job.id] !== job) return;
+        return p.portfolio ? handleStartPortfolioItem(latest) : handleStartProject(latest, job.options);
+      } finally {
+        recoveringJobs.value.delete(job.id);
+      }
+    }
     case 'stop': return stopItem(p);
     case 'retry':
       if (!p.portfolio) return handleStartProject(p, job.options);
       return p.kind === 'app' ? handleLaunchPortfolioApp(p) : handleStartPortfolioItem(p);
     case 'owner': return openDetail(conflictOwner.value);
     case 'open-existing': return handleOpenBrowser(job.conflict.openUrl, p);
-    case 'settings': return p.portfolio ? showDetails(p) : openDetail(p, 'settings');
+    case 'port-settings':
+      visibleId.value = '';
+      return p.portfolio ? openPortfolioDetail(p, 'ports') : openDetail(p, 'settings');
+    case 'settings': return p.portfolio ? showDetails(p) : openDetail(p, 'config');
     case 'ports': visibleId.value = ''; return openPortsView('conflict');
     case 'path': return handleRelocateProject(p);
     case 'env':
@@ -1284,7 +1336,7 @@ function handleProjectContextMenu(event, project) {
   closePortfolioContextMenu();
   contextMenuConfirmRemove.value = false;
   const menuWidth = 208;
-  const menuHeight = 360;
+  const menuHeight = 400;
   const x = Math.min(event.clientX, window.innerWidth - menuWidth - 10);
   const y = Math.min(event.clientY, window.innerHeight - menuHeight - 10);
   contextMenu.value = {
@@ -1429,8 +1481,8 @@ async function loadProjects({ forceGit = false, forceStats = false, includePortf
     const standalone = portfolioItems.value.filter((item) => item.kind === 'service' && !list.some((p) => p.id === item.linkedProjectId));
     const portsToCheck = [...new Set([...list, ...standalone].filter((p) => p.status !== 'running').flatMap(bindingPorts))];
 
-    if (window.electronAPI.checkPortsConflict && portsToCheck.length > 0) {
-      const batchResults = await window.electronAPI.checkPortsConflict(portsToCheck);
+    if (window.electronAPI.checkPortsConflict) {
+      const batchResults = await window.electronAPI.checkPortsConflict(portsToCheck, true);
       if (myGen === refreshGeneration) conflicts.value = batchResults || {};
     } else if (portsToCheck.length === 0 && myGen === refreshGeneration) {
       conflicts.value = {};
@@ -1488,7 +1540,8 @@ function openPortfolioAddModal(tab = 'sync') {
   showAddPortfolioModal.value = true;
 }
 
-function openPortfolioDetail(item) {
+function openPortfolioDetail(item, section) {
+  portfolioFocusPorts.value = section === 'ports';
   selectedPortfolioId.value = item?.id || null;
 }
 
@@ -1977,6 +2030,12 @@ function handleToggleMode(project) {
 }
 
 async function handleStartInMode(project, targetMode) {
+  if (project?.portfolio) {
+    if (!await handleUpdatePortfolioItem({ id: project.id, updates: { launchMode: targetMode } })) return;
+    const current = portfolioItems.value.find(item => item.id === project.id);
+    if (current?.launchMode === targetMode) return handleStartPortfolioItem(current);
+    return;
+  }
   const p = projects.value.find((item) => item.id === project?.id);
   if (!p || !targetMode) return;
   const prevMode = p.launchMode || (p.composePath ? 'docker' : 'local');

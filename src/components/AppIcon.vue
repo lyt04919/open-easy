@@ -118,13 +118,20 @@
       >
         开发
       </span>
+      <button
+        type="button"
+        @click.stop="$emit('open-detail', project, 'run')"
+        class="oil-btn min-h-6 px-1.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-sans font-semibold cursor-pointer focus-visible:outline-emerald-600"
+      >
+        详情
+      </button>
     </div>
     <div class="mt-1 flex max-w-full flex-wrap items-center justify-center gap-x-1 text-[11px] text-zinc-600 dark:text-zinc-400">
       <AlertTriangle v-if="project.issue" :size="12" class="text-rose-600 dark:text-rose-400" />
       <span v-else-if="project.status === 'running' || project.status === 'starting'" class="size-1.5 rounded-full"
         :class="project.waitingForReady || project.status === 'starting' ? 'bg-amber-500' : 'bg-emerald-500'" />
       <span :class="{ 'text-rose-700 dark:text-rose-400': project.issue }">{{ project.issue || statusLabel }}</span>
-      <span v-if="project.frontendPort && !isAppProject" class="font-mono">· {{ project.frontendPort }}</span>
+      <span v-if="portPair && !isAppProject" class="font-mono whitespace-nowrap">{{ portPair }}</span>
     </div>
   </div>
 </template>
@@ -133,6 +140,7 @@
 import { computed } from 'vue';
 import { Pin, AlertTriangle, Globe, Play, ArrowLeftRight } from 'lucide-vue-next';
 import TechIcon from './TechIcon.vue';
+import { formatPortPair } from '../utils/portConfiguration.js';
 import { getTechGradient } from '../utils/techPresets.js';
 
 const props = defineProps({
@@ -165,6 +173,7 @@ const effectiveTech = computed(() => {
   return props.project.customTech || props.project.tech || 'Docker';
 });
 
+const portPair = computed(() => formatPortPair(props.project));
 const effectiveMode = computed(() => props.project.launchMode || (props.project.composePath ? 'docker' : 'local'));
 const isDevMode = computed(() => effectiveMode.value === 'local' || effectiveMode.value === 'hybrid');
 

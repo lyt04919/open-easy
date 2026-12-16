@@ -519,6 +519,7 @@
 
           <PortConfiguration
             v-if="form.kind === 'service'"
+            ref="portConfiguration"
             :key="item.id"
             :item="item"
             :projects="projects"
@@ -683,6 +684,7 @@ const props = defineProps({
   projects: { type: Array, default: () => [] },
   portfolioItems: { type: Array, default: () => [] },
   saveConfig: { type: Function, required: true },
+  focusPorts: Boolean,
   isStarting: { type: Boolean, default: false },
   isStopping: { type: Boolean, default: false }
 });
@@ -703,6 +705,11 @@ const emit = defineEmits([
   'add-to-launcher',
   'notify'
 ]);
+
+const portConfiguration = ref(null);
+watch([portConfiguration, () => props.focusPorts], ([section, focus]) => {
+  if (focus) section?.$el.scrollIntoView({ block: 'start' });
+}, { flush: 'post' });
 
 const showIconPicker = ref(false);
 const isEditingName = ref(false);

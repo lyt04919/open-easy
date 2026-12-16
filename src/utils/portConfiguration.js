@@ -1,5 +1,5 @@
 import {
-  collectOccupiedPorts, detectConfiguredPortConflicts, findProjectIdentity, getEffectiveBindings
+  collectOccupiedPorts, detectConfiguredPortConflicts, extractConflictPort, findProjectIdentity, getEffectiveBindings, suggestAvailablePort
 } from '../../shared/portConflictPlanner.js';
 
 export const portRoles = [
@@ -13,6 +13,59 @@ export function parsePortDraft(value) {
   if (!text) return null;
   const number = Number(text);
   return /^\d+$/.test(text) && number >= 1 && number <= 65535 ? number : undefined;
+}
+
+export function resolvePortConflictTarget(project, conflict, error) {
+  const conflictPort = parsePortDraft(conflict?.port) || extractConflictPort(error);
+  const mode = project.launchMode || project.mode ||
+    (['local', 'hybrid', 'docker', 'docker-watch'].includes(project.processMode) ? project.processMode : null) ||
+    (project.composePath || project.hasCompose || (project.hostPorts?.length && !project.devCommand && !project.activeRoles) ? 'docker' : 'local');
+  const docker = mode === 'docker' || mode === 'docker-watch';
+  const isAppRole = role => portRoles.some(({ id }) => id === role);
+
+  if (conflictPort) {
+    const matches = getEffectiveBindings({ ...project, launchMode: mode }).filter(({ port }) => port === conflictPort);
+    const other = matches.find(({ role }) => !isAppRole(role));
+    if (other || !matches.length) {
+      return { role: null, source: other?.source ?? conflict?.source, conflictPort, currentPort: null, ambiguous: false, docker, overridable: false };
+    }
+    const editable = matches.filter(({ overridable }) => overridable);
+    const explicit = matches.find(({ role }) => role === conflict?.role);
+    const target = explicit || editable[0] || matches[0];
+    return {
+      role: target.role, source: target.source, conflictPort, currentPort: target.port, docker,
+      ambiguous: !explicit && new Set(editable.map(({ role }) => role)).size > 1,
+      overridable: Boolean(target.overridable)
+    };
+  }
+
+  const configured = portRoles.filter(({ port }) => parsePortDraft(project[port]));
+  const explicit = portRoles.find(({ id }) => id === conflict?.role);
+  const target = explicit || (configured.length === 1 ? configured[0] : portRoles[0]);
+  return {
+    role: target.id,
+    conflictPort,
+    currentPort: parsePortDraft(project[target.port]) || null,
+    ambiguous: !explicit && configured.length === 2,
+    docker,
+    overridable: docker ? project.composePortSupport?.[target.id] === 'env'
+      : project.localOverrideSupport?.[target.id] !== 'unsupported'
+  };
+}
+
+export function portRetryOccupiedSet(projects, portfolioItems, conflicts, conflictPort) {
+  const occupied = new Set(collectOccupiedPorts(projects, portfolioItems).keys());
+  if (conflictPort) occupied.add(conflictPort);
+  for (const [key, conflict] of Object.entries(conflicts || {})) {
+    const port = parsePortDraft(key);
+    if (port && conflict?.occupied) occupied.add(port);
+  }
+  return occupied;
+}
+
+export function suggestPortRetry(target, occupied, after) {
+  const unavailable = target.currentPort && !occupied.has(target.currentPort) ? new Set(occupied).add(target.currentPort) : occupied;
+  return suggestAvailablePort((after || target.conflictPort || target.currentPort || 3000) + 1, unavailable);
 }
 
 export function portDraftUpdates(item, draft) {
@@ -41,6 +94,21 @@ export function previewPortDraft(item, draft) {
     if (port === undefined) continue;
     preview[role.custom] = port;
     if (port === null && item[role.custom] != null) preview[role.port] = item[role.detected] ?? null;
+
+    // Keep explicit command bindings for unedited roles and fixed bindings.
+    if (!Array.isArray(preview.localBindings) || port === (item[role.custom] ?? null)) continue;
+    if (preview.localBindings.some(binding => binding.role === role.id)) {
+      const nextPort = port ?? parsePortDraft(item[role.detected]);
+      preview.localBindings = preview.localBindings.flatMap(binding => {
+        if (binding.role !== role.id || !binding.overridable) return [binding];
+        return nextPort ? [{ ...binding, port: nextPort }] : [];
+      });
+    } else {
+      // An active role with no projected port can gain a binding from a draft.
+      const binding = getEffectiveBindings({ ...preview, launchMode: 'local', localBindings: undefined })
+        .find(binding => binding.role === role.id && binding.overridable);
+      if (binding) preview.localBindings = [...preview.localBindings, binding];
+    }
   }
   return preview;
 }

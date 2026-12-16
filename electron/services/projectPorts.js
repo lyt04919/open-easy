@@ -51,7 +51,7 @@ export function inspectProjectPorts(project, local, inspected) {
       frontendPort, backendPort, effectiveFrontendPort: frontendPort, effectiveBackendPort: backendPort,
       detectedFrontendPort: detectedFrontendPort ?? null, detectedBackendPort: detectedBackendPort ?? null,
       portSources, portConfidence, portEnvKeys: local.portEnvKeys || {}, frontendDir: local.frontendDir || '', backendDir: local.backendDir || '',
-      localOverrideSupport: localPlan.localOverrideSupport, activeRoles: localPlan.activeRoles,
+      localOverrideSupport: localPlan.localOverrideSupport, activeRoles: localPlan.activeRoles, localBindings: localPlan.bindings,
       composePortSupport: composePlan.portSupport, composePortEnvVars: inspected?.composePortEnvVars || {},
       frontendServiceName: inspected?.frontendServiceName || '', backendServiceName: inspected?.backendServiceName || '',
       parsedServices: inspected?.parsedServices || [], hostPorts: [...new Set(bindings.map((b) => b.port))],
@@ -73,7 +73,7 @@ function healthMismatch(project, bindings) {
 }
 
 const derivedFields = ['detectedFrontendPort', 'detectedBackendPort', 'effectiveFrontendPort', 'effectiveBackendPort',
-  'portSources', 'portConfidence', 'portEnvKeys', 'frontendDir', 'backendDir', 'activeRoles', 'localOverrideSupport',
+  'portSources', 'portConfidence', 'portEnvKeys', 'frontendDir', 'backendDir', 'activeRoles', 'localOverrideSupport', 'localBindings',
   'composePortSupport', 'composePortEnvVars', 'frontendServiceName', 'backendServiceName', 'parsedServices', 'hostPorts',
   'observedPort', 'observedUrl', 'launchPorts', 'needsRestartForPorts', 'healthCheckPortMismatch'];
 

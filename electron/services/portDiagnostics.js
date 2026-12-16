@@ -150,8 +150,8 @@ export async function checkPortConflict(port, host) {
  * @param {number[]} portsArray
  * @returns {Promise<Record<number, { occupied: boolean, pid?: number, pids?: number[], command?: string, details?: string }>>}
  */
-export async function checkPortsConflict(portsArray = [], host) {
-  if (!Array.isArray(portsArray) || portsArray.length === 0) {
+export async function checkPortsConflict(portsArray = [], host, { includeListening = false } = {}) {
+  if (!Array.isArray(portsArray) || (!includeListening && portsArray.length === 0)) {
     return {};
   }
 
@@ -164,7 +164,7 @@ export async function checkPortsConflict(portsArray = [], host) {
     result[p] = { occupied: false };
   }
 
-  if (validPorts.length === 0) {
+  if (!includeListening && validPorts.length === 0) {
     return result;
   }
 
@@ -194,8 +194,8 @@ export async function checkPortsConflict(portsArray = [], host) {
       }
       if (portMatch) {
         const port = parseInt(portMatch[2], 10);
-        if (result[port] !== undefined) {
-          if (!result[port].occupied) {
+        if (includeListening || result[port] !== undefined) {
+          if (!result[port]?.occupied) {
             result[port] = {
               occupied: true,
               pid,
