@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { detectProjectPorts, readPortConfig } from './portDetector.js';
 import { shellQuoteArg } from './securityUtils.js';
 
 const BASE_COMPOSE_FILES = [
@@ -52,11 +53,11 @@ function detectRootShellScripts(projectDir) {
   return found;
 }
 
-function inspectNodePackageDir(pkgDir, subDir = '') {
+function inspectNodePackageDir(pkgDir, subDir = '', root = pkgDir) {
   const pkgPath = path.join(pkgDir, 'package.json');
   if (!fs.existsSync(pkgPath)) return null;
   try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const pkg = JSON.parse(readPortConfig(root, pkgPath));
     const scripts = pkg.scripts && typeof pkg.scripts === 'object' ? pkg.scripts : {};
     const pm = detectPackageManager(pkgDir);
     const scriptNames = Object.keys(scripts);
@@ -152,6 +153,26 @@ function inferNodeStackAndPort(pkg, primaryScriptBody = '') {
  * @param {string} targetPath
  */
 export function detectLocalProject(targetPath) {
+  const result = detectLaunchConfig(targetPath);
+  const ports = detectProjectPorts(result.projectDir);
+  const backendOnly = Boolean(ports.backendDir && !ports.frontendDir);
+  if (backendOnly || ['Python', 'Java', 'Go', 'Rust', 'NestJS'].includes(result.tech) && !ports.frontendDir) {
+    result.backendPort = ports.detectedBackendPort;
+    result.frontendPort = null;
+  } else {
+    result.frontendPort = ports.detectedFrontendPort ?? result.frontendPort;
+    result.backendPort = ports.detectedBackendPort;
+  }
+  if (result.tech === 'HTML' && result.frontendPort) {
+    ports.detectedFrontendPort ??= result.frontendPort;
+    ports.frontendDir ||= '.';
+  }
+  const port = result.frontendPort ?? result.backendPort;
+  result.defaultUrl = port ? `http://localhost:${port}` : '';
+  return { ...result, ...ports };
+}
+
+function detectLaunchConfig(targetPath) {
   let projectDir = targetPath || '';
   let explicitCompose = '';
 
@@ -247,12 +268,7 @@ export function detectLocalProject(targetPath) {
     return result;
   }
   if (fs.existsSync(pyproject) || fs.existsSync(reqTxt)) {
-    let metaContent = '';
-    try {
-      if (fs.existsSync(pyproject)) metaContent += fs.readFileSync(pyproject, 'utf8');
-      if (fs.existsSync(reqTxt)) metaContent += '\n' + fs.readFileSync(reqTxt, 'utf8');
-    } catch {}
-    const lowerMeta = metaContent.toLowerCase();
+    const lowerMeta = `${readPortConfig(projectDir, pyproject)}\n${readPortConfig(projectDir, reqTxt)}`.toLowerCase();
     result.tech = 'Python';
     if (lowerMeta.includes('fastapi') || lowerMeta.includes('uvicorn')) {
       result.devCommand = 'uvicorn main:app --reload';
@@ -307,7 +323,7 @@ export function detectLocalProject(targetPath) {
   for (const subDir of FRONTEND_SUBDIRS) {
     const subPath = path.join(projectDir, subDir);
     if (!fs.existsSync(subPath) || !fs.statSync(subPath).isDirectory()) continue;
-    const subNode = inspectNodePackageDir(subPath, subDir);
+    const subNode = inspectNodePackageDir(subPath, subDir, projectDir);
     if (subNode) {
       result.tech = subNode.tech;
       result.frontendPort = subNode.frontendPort;
@@ -327,7 +343,7 @@ export function detectLocalProject(targetPath) {
       if (!entry.isDirectory()) continue;
       if (entry.name.startsWith('.') || entry.name.startsWith('_') || entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'build') continue;
       const subPath = path.join(projectDir, entry.name);
-      const subNode = inspectNodePackageDir(subPath, entry.name);
+      const subNode = inspectNodePackageDir(subPath, entry.name, projectDir);
       if (subNode) {
         result.tech = subNode.tech;
         result.frontendPort = subNode.frontendPort;

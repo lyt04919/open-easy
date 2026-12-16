@@ -138,6 +138,8 @@
             <template v-else-if="currentView === 'ports'">
               <PortManagerView
                 :initial-category="portCategory"
+                :projects="projects"
+                :portfolio-items="portfolioItems"
                 v-model:searchQuery="searchQuery"
                 @notify="e => toast(e.icon, e.msg)"
                 @ports-updated="handlePortsUpdated"
@@ -319,6 +321,9 @@
       <ProjectDetailModal
         v-if="selectedProject"
         :project="selectedProject"
+        :projects="projects"
+        :portfolio-items="portfolioItems"
+        :save-config="handleUpdateConfig"
         :conflict-info="conflicts[selectedProject.frontendPort]"
         :conflicts-list="getProjectConflicts(selectedProject)"
         :is-stopping="stoppingProjectIds.has(selectedProject.id)"
@@ -354,6 +359,9 @@
       <PortfolioDetailModal
         v-if="selectedPortfolioItem"
         :item="selectedPortfolioItem"
+        :projects="projects"
+        :portfolio-items="portfolioItems"
+        :save-config="handleUpdatePortfolioItem"
         :is-starting="startingPortfolioIds.has(selectedPortfolioItem.id)"
         :is-stopping="stoppingPortfolioIds.has(selectedPortfolioItem.id)"
         @close="closePortfolioDetail"
@@ -751,6 +759,7 @@ import CommandPalette from './components/CommandPalette.vue';
 import SystemPruneModal from './components/SystemPruneModal.vue';
 import { useTheme } from './composables/useTheme.js';
 import { useKeyboardNav } from './composables/useKeyboardNav.js';
+import { bindingPorts } from './utils/portConfiguration.js';
 import { stagger as staggerRows } from './utils/motionKit.js';
 
 const ProjectDetailModal = defineAsyncComponent(() => import('./components/ProjectDetailModal.vue'));
@@ -1247,9 +1256,7 @@ function resetFilters() {
 
 function getProjectConflicts(proj) {
   if (!proj || !conflicts.value || proj.status === 'running' || proj.status === 'starting') return [];
-  const ports = Array.isArray(proj.hostPorts) && proj.hostPorts.length > 0
-    ? proj.hostPorts
-    : (proj.frontendPort ? [proj.frontendPort] : []);
+  const ports = bindingPorts(proj);
   const list = [];
   for (const port of ports) {
     const c = conflicts.value[port];
@@ -1368,20 +1375,36 @@ async function checkOrb(silent = false) {
 }
 
 let hasAnimatedEntrance = false;
-let isRefreshing = false;
+let activeRefresh = null;
 let refreshGeneration = 0;
 let pendingRefreshOptions = null;
 let lastStatsFetchAt = 0;
 
-async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
-  if (isRefreshing) {
+function refreshProjects(options = {}) {
+  if (activeRefresh) {
     pendingRefreshOptions = {
-      forceGit: Boolean(pendingRefreshOptions?.forceGit || forceGit),
-      forceStats: Boolean(pendingRefreshOptions?.forceStats || forceStats)
+      forceGit: Boolean(pendingRefreshOptions?.forceGit || options.forceGit),
+      forceStats: Boolean(pendingRefreshOptions?.forceStats || options.forceStats),
+      includePortfolio: Boolean(pendingRefreshOptions?.includePortfolio || options.includePortfolio)
     };
-    return;
+    return activeRefresh;
   }
-  isRefreshing = true;
+  activeRefresh = (async () => {
+    try {
+      let next = options;
+      while (next) {
+        pendingRefreshOptions = null;
+        await loadProjects(next);
+        next = pendingRefreshOptions;
+      }
+    } finally {
+      activeRefresh = null;
+    }
+  })();
+  return activeRefresh;
+}
+
+async function loadProjects({ forceGit = false, forceStats = false, includePortfolio: both = false } = {}) {
   const myGen = ++refreshGeneration;
   try {
     if (!window.electronAPI) {
@@ -1392,10 +1415,10 @@ async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
       return;
     }
 
-    const includePortfolio = activeSection.value === 'portfolio' || Object.keys(jobs.value).some(id => id.startsWith('portfolio:'));
+    const includePortfolio = both || activeSection.value === 'portfolio' || Object.keys(jobs.value).some(id => id.startsWith('portfolio:'));
     const result = await window.electronAPI.listProjects({ forceGit, includePortfolio });
-    const list = includePortfolio ? result.projects : result;
-    if (includePortfolio && myGen === refreshGeneration) applyPortfolioList(result.portfolio);
+    const list = Array.isArray(result) ? result : result.projects;
+    if (includePortfolio && myGen === refreshGeneration && Array.isArray(result.portfolio)) applyPortfolioList(result.portfolio);
     if (myGen === refreshGeneration) {
       projects.value = list.map((p) =>
         startingProjectIds.value.has(p.id) ? { ...p, status: 'starting' } : p
@@ -1403,21 +1426,13 @@ async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
       for (const p of projects.value) reconcile(p.id, p);
     }
 
-    const portsToCheck = [];
-    for (const p of list) {
-      if (p.status !== 'running') {
-        if (Array.isArray(p.hostPorts) && p.hostPorts.length > 0) {
-          portsToCheck.push(...p.hostPorts);
-        } else if (p.frontendPort) {
-          portsToCheck.push(p.frontendPort);
-        }
-      }
-    }
+    const standalone = portfolioItems.value.filter((item) => item.kind === 'service' && !list.some((p) => p.id === item.linkedProjectId));
+    const portsToCheck = [...new Set([...list, ...standalone].filter((p) => p.status !== 'running').flatMap(bindingPorts))];
 
     if (window.electronAPI.checkPortsConflict && portsToCheck.length > 0) {
       const batchResults = await window.electronAPI.checkPortsConflict(portsToCheck);
-      conflicts.value = batchResults || {};
-    } else if (portsToCheck.length === 0) {
+      if (myGen === refreshGeneration) conflicts.value = batchResults || {};
+    } else if (portsToCheck.length === 0 && myGen === refreshGeneration) {
       conflicts.value = {};
     }
 
@@ -1433,7 +1448,6 @@ async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
   } catch (err) {
     console.warn('[Open-Easy] refreshProjects error:', err);
   } finally {
-    isRefreshing = false;
     if (!hasAnimatedEntrance && projects.value.length > 0) {
       hasAnimatedEntrance = true;
       nextTick(() => {
@@ -1442,11 +1456,6 @@ async function refreshProjects({ forceGit = false, forceStats = false } = {}) {
           staggerRows(rows, { from: 'up', distance: 8, gap: 36, maxTotal: 360, feel: 'glide' });
         }
       });
-    }
-    if (pendingRefreshOptions) {
-      const nextOpts = pendingRefreshOptions;
-      pendingRefreshOptions = null;
-      await refreshProjects(nextOpts);
     }
   }
 }
@@ -1466,8 +1475,9 @@ async function refreshPortfolioItems() {
       }
       return;
     }
+    const generation = refreshGeneration;
     const list = await window.electronAPI.listPortfolioItems();
-    if (Array.isArray(list)) applyPortfolioList(list);
+    if (generation === refreshGeneration && Array.isArray(list)) applyPortfolioList(list);
   } catch (err) {
     console.warn('[Open-Easy] refreshPortfolioItems error:', err);
   }
@@ -1505,7 +1515,8 @@ async function handleSyncLauncherToPortfolio() {
 }
 
 async function handlePortfolioAdded(info) {
-  await refreshPortfolioItems();
+  refreshGeneration++;
+  await refreshProjects({ includePortfolio: true });
   if (info?.kind === 'scan') {
     toast('✨', `已批量导入 ${info.count || 0} 个项目`);
   } else if (info?.kind === 'sync') {
@@ -1600,19 +1611,19 @@ async function handleUpdatePortfolioItem({ id, updates }) {
   if (window.electronAPI?.updatePortfolioItem) {
     try {
       const res = await window.electronAPI.updatePortfolioItem(id, cleanUpdates);
-      if (res?.success === false) {
-        toast('❌', res.error || '保存项目信息失败');
-        return;
-      }
+      if (!(res && res?.success !== false)) throw new Error(res?.error || '保存项目信息失败');
+      refreshGeneration++;
+      await refreshProjects({ includePortfolio: true });
     } catch (err) {
       toast('❌', `保存项目信息失败：${err.message}`);
-      return;
+      return false;
     }
+  } else {
+    const target = portfolioItems.value.find((p) => p.id === id);
+    if (target) Object.assign(target, cleanUpdates, { updatedAt: Date.now() });
   }
-  const target = portfolioItems.value.find((p) => p.id === id);
-  if (target) Object.assign(target, cleanUpdates, { updatedAt: Date.now() });
-  if (window.electronAPI?.updatePortfolioItem) await refreshPortfolioItems();
   toast('✨', '项目信息已更新');
+  return true;
 }
 
 async function handleRemovePortfolioItem(id) {
@@ -1731,7 +1742,7 @@ async function handleStartProject(project, { build = false, launchMode = undefin
       current.status = 'running';
       current.waitingForReady = result.ready === false;
       if (result.detectedUrl) {
-        current.frontendUrl = result.detectedUrl;
+        current.observedUrl = result.detectedUrl;
       }
       if (mode === 'docker' || mode === 'hybrid') orbRunning.value = true;
     } else {
@@ -1800,14 +1811,12 @@ async function handleRestartProject(project) {
   p.status = 'starting';
   projectProgressText.value = { ...projectProgressText.value, [p.id]: '正在重启...' };
 
+  let stoppedForRestart = false;
   try {
     const res = await window.electronAPI.restartProject(p.id, p.composePath || '');
-    if (res?.stoppedForRestart) {
-      dismiss(p.id);
-      await handleStartProject(p);
-      return;
-    }
-    completeLaunch(p.id, res);
+    stoppedForRestart = Boolean(res?.stoppedForRestart);
+    if (stoppedForRestart) dismiss(p.id);
+    else completeLaunch(p.id, res);
   } catch (err) {
     completeLaunch(p.id, { error: err.message });
   } finally {
@@ -1817,8 +1826,10 @@ async function handleRestartProject(project) {
     const nextProgress = { ...projectProgressText.value };
     delete nextProgress[p.id];
     projectProgressText.value = nextProgress;
-    await refreshProjects();
+    if (!stoppedForRestart) await refreshProjects();
   }
+  // Hand off only after restart cleanup; the new launch owns its own lock.
+  if (stoppedForRestart) await handleStartProject(p);
 }
 
 async function handleSleepAll() {
@@ -1926,11 +1937,14 @@ async function saveProjectChanges(id, changes) {
   const updates = JSON.parse(JSON.stringify(changes));
   try {
     if (window.electronAPI) {
-      const saved = await window.electronAPI.updateProject(id, updates);
-      if (!saved) throw new Error('项目已不存在');
+      const res = await window.electronAPI.updateProject(id, updates);
+      if (!(res && res.success !== false)) throw new Error(res?.error || '项目已不存在');
+      refreshGeneration++;
+      await refreshProjects({ includePortfolio: true });
+    } else {
+      const target = projects.value.find((p) => p.id === id);
+      if (target) Object.assign(target, updates);
     }
-    const target = projects.value.find((p) => p.id === id);
-    if (target) Object.assign(target, updates);
     return true;
   } catch (err) {
     toast('❌', `保存失败：${err.message}`);
@@ -1944,7 +1958,6 @@ async function handleUpdateUrl({ id, url }) {
 
 async function handleUpdateIcon({ id, updates }) {
   if (!await saveProjectChanges(id, updates)) return;
-  await refreshProjects();
   toast('✨', '项目图标已更新');
 }
 
@@ -1971,18 +1984,18 @@ async function handleStartInMode(project, targetMode) {
     refreshGeneration++;
     if (!await saveProjectChanges(p.id, { launchMode: targetMode })) return;
   }
-  if (p.status === 'running') {
-    return handleRestartProject(p);
+  const current = projects.value.find((item) => item.id === p.id) || p;
+  if (current.status === 'running') {
+    return handleRestartProject(current);
   }
-  return handleStartProject(p, { launchMode: targetMode });
+  return handleStartProject(current, { launchMode: targetMode });
 }
 
 async function handleUpdateConfig({ id, updates }) {
   const cleanUpdates = JSON.parse(JSON.stringify(updates || {}));
   refreshGeneration++;
   const target = projects.value.find((p) => p.id === id);
-  if (!await saveProjectChanges(id, cleanUpdates)) return;
-  await refreshProjects();
+  if (!await saveProjectChanges(id, cleanUpdates)) return false;
   if ('launchMode' in cleanUpdates) {
     const suffix = target?.status === 'running' ? '（重启后生效）' : '';
     const msg = cleanUpdates.launchMode === 'local'
@@ -2000,6 +2013,7 @@ async function handleUpdateConfig({ id, updates }) {
   } else {
     toast('✨', '配置已保存');
   }
+  return true;
 }
 
 async function handleRelocateProject(project) {
@@ -2234,10 +2248,9 @@ async function handleDrop(e) {
           tech: 'macOS App',
           description: appInfo.appPath
         });
-        await refreshPortfolioItems();
-        if (addRes?.success) {
-          toast('✨', `已添加软件 [${addRes.item?.name || appInfo.name}]`);
-        }
+        if (!(addRes && addRes.success !== false)) throw new Error(addRes?.error || '添加软件失败');
+        await refreshProjects({ includePortfolio: true });
+        toast('✨', `已添加软件 [${addRes.item?.name || appInfo.name}]`);
         return;
       }
 
@@ -2261,13 +2274,11 @@ async function handleDrop(e) {
           launchCommand: kind === 'app' ? (info.desktopInfo?.launchCommand || info.detected?.devCommand || '') : '',
           githubUrl: info.githubUrl || '',
           tech: info.desktopInfo?.tech || info.detected?.tech || 'Docker',
-          frontendPort: kind === 'service' ? (info.detected?.frontendPort || null) : null,
-          frontendUrl: kind === 'service' ? (info.detected?.defaultUrl || '') : ''
+          composeOverride: kind === 'service' ? (info.detected?.composeOverride || '') : ''
         });
-        await refreshPortfolioItems();
-        if (addRes?.success) {
-          toast('✨', `已收录到全部项目 [${addRes.item?.name || info.name}]`);
-        }
+        if (!(addRes && addRes.success !== false)) throw new Error(addRes?.error || '收录项目失败');
+        await refreshProjects({ includePortfolio: true });
+        toast('✨', `已收录到全部项目 [${addRes.item?.name || info.name}]`);
         return;
       }
     }

@@ -119,7 +119,7 @@
           <div class="flex items-center gap-2">
             <button
               @click="chooseAndScanDir"
-              :disabled="scanning"
+              :disabled="scanning || busy"
               class="oil-btn flex-1 py-2.5 px-4 rounded-xl border-2 border-dashed border-emerald-500/50 hover:border-emerald-500 bg-emerald-50/50 hover:bg-emerald-50 dark:bg-emerald-950/20 dark:hover:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-2 text-xs font-semibold cursor-pointer"
             >
               <Loader2 v-if="scanning" :size="15" class="animate-spin" />
@@ -129,8 +129,8 @@
           </div>
 
           <div v-if="scanCandidates.length > 0" class="space-y-2.5">
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
                 <input
                   v-model="scanFilter"
                   type="text"
@@ -141,14 +141,23 @@
                   发现 {{ scanCandidates.length }} 个，已选 {{ selectedScanCount }} 个
                 </span>
               </div>
-              <div class="flex items-center gap-1.5">
+              <div class="flex flex-wrap items-center gap-1.5">
                 <button
+                  v-if="hasAvoidableConflict"
+                  type="button"
+                  :disabled="busy"
+                  @click="avoidScanConflicts"
+                  class="oil-btn px-2 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 text-[11px] font-semibold cursor-pointer"
+                >一键避让重复端口</button>
+                <button
+                  :disabled="busy"
                   @click="selectAllScan(true)"
                   class="oil-btn px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-[11px] cursor-pointer"
                 >
                   全选未收录
                 </button>
                 <button
+                  :disabled="busy"
                   @click="selectAllScan(false)"
                   class="oil-btn px-2 py-1 rounded-lg bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700 text-[11px] cursor-pointer"
                 >
@@ -157,16 +166,18 @@
               </div>
             </div>
 
+            <p v-if="scanNotice" role="status" class="text-[11px] text-amber-800 dark:text-amber-300">{{ scanNotice }}</p>
             <div class="max-h-[260px] overflow-y-auto space-y-1.5 pr-1">
               <div
                 v-for="cand in filteredScanCandidates"
                 :key="cand.id"
-                class="p-2.5 rounded-xl border border-zinc-200/70 dark:border-zinc-700/70 bg-zinc-50/80 dark:bg-zinc-800/50 flex items-center justify-between gap-2.5"
+                class="p-2.5 rounded-xl border border-zinc-200/70 dark:border-zinc-700/70 bg-zinc-50/80 dark:bg-zinc-800/50 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2.5"
               >
                 <label class="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
                   <input
                     type="checkbox"
                     v-model="cand.selected"
+                    :disabled="busy"
                     class="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0"
                   />
                   <div class="min-w-0 flex-1">
@@ -177,7 +188,7 @@
                         v-if="cand.inLauncher"
                         class="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px]"
                       >
-                        启动台已有
+                        启动台权威 · 只读
                       </span>
                       <span
                         v-if="cand.alreadyInPortfolio"
@@ -194,12 +205,36 @@
 
                 <select
                   v-model="cand.kind"
+                  :disabled="busy || cand.inLauncher"
                   class="px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-[11px] outline-none shrink-0 cursor-pointer"
                 >
                   <option value="service">可启动</option>
                   <option value="app">软件</option>
                   <option value="github">GitHub</option>
                 </select>
+                <div v-if="cand.kind === 'service'" class="col-span-2 grid grid-cols-2 gap-x-2.5 gap-y-1">
+                  <label v-for="role in portRoles" :key="role.id" class="min-w-0 space-y-1 block">
+                    <span class="flex items-center justify-between gap-1 text-[11px] text-zinc-700 dark:text-zinc-300">
+                      {{ role.label }}
+                    </span>
+                    <input
+                      :value="scanPortValue(cand, role)"
+                      @input="cand.portDraft[role.id] = $event.target.value"
+                      :readonly="cand.inLauncher"
+                      :disabled="busy"
+                      :title="scanAuthority(cand).portSources?.[role.id] || ''"
+                      :aria-invalid="invalidScanPort(cand, role) || Boolean(scanConflictText(cand, role))"
+                      inputmode="numeric"
+                      placeholder="自动"
+                      spellcheck="false"
+                      class="w-full px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border text-xs font-mono outline-none focus:ring-1 focus:ring-emerald-500 read-only:bg-zinc-100 dark:read-only:bg-zinc-800"
+                      :class="invalidScanPort(cand, role) || scanConflictText(cand, role) || scanPorts.byId.get(cand.id)?.samePortConflict ? 'border-amber-500 dark:border-amber-400' : 'border-zinc-200 dark:border-zinc-700'"
+                    />
+                    <span v-if="invalidScanPort(cand, role)" class="block text-[11px] text-amber-800 dark:text-amber-300">{{ invalidPortMessage }}</span>
+                    <span v-if="scanConflictText(cand, role)" class="block break-words text-[11px] text-amber-800 dark:text-amber-300">{{ scanConflictText(cand, role) }}</span>
+                  </label>
+                  <p v-if="scanPorts.byId.get(cand.id)?.samePortConflict" class="col-span-2 text-[11px] text-amber-800 dark:text-amber-300">本项目前后端端口重复</p>
+                </div>
               </div>
             </div>
 
@@ -565,6 +600,8 @@ import {
 import TechIcon from './TechIcon.vue';
 import IconPickerModal from './IconPickerModal.vue';
 import { getTechGradient } from '../utils/techPresets.js';
+import { autoResolveBatchPortConflicts, findProjectIdentity } from '../../shared/portConflictPlanner.js';
+import { importScanSelection, invalidPortMessage, parsePortDraft, planScanPortConflicts, portRoles } from '../utils/portConfiguration.js';
 
 const props = defineProps({
   initialTab: { type: String, default: 'sync' },
@@ -593,13 +630,8 @@ const busy = ref(false);
 
 // --- Tab 1: Sync Launcher ---
 function isLauncherSynced(proj) {
-  return props.existingItems.some((item) => {
-    if (item.linkedProjectId && item.linkedProjectId === proj.id) return true;
-    if ((item.kind || 'service') !== 'service') return false;
-    if (proj.composePath && item.composePath && proj.composePath === item.composePath) return true;
-    if (proj.projectDir && item.projectDir && proj.projectDir === item.projectDir) return true;
-    return false;
-  });
+  const items = props.existingItems.filter((item) => item.linkedProjectId === proj.id || (item.kind || 'service') === 'service');
+  return Boolean(findProjectIdentity(items, proj, { linkedId: proj.id }));
 }
 
 const unsyncedLauncher = computed(() => props.launcherProjects.filter((p) => !isLauncherSynced(p)));
@@ -609,10 +641,11 @@ async function handleSyncAll() {
   busy.value = true;
   try {
     const res = await window.electronAPI.syncLauncherToPortfolio();
-    if (res?.success) {
-      emit('added', { kind: 'sync', addedCount: res.addedCount });
-      emit('close');
-    }
+    if (!(res && res.success !== false)) throw new Error(res?.error || '同步启动台失败');
+    emit('added', { kind: 'sync', addedCount: res.addedCount });
+    emit('close');
+  } catch (err) {
+    emit('notify', { icon: '⚠️', msg: err.message });
   } finally {
     busy.value = false;
   }
@@ -622,7 +655,7 @@ async function syncSingleLauncher(proj) {
   if (!window.electronAPI?.addPortfolioItem) return;
   busy.value = true;
   try {
-    await window.electronAPI.addPortfolioItem({
+    const res = await window.electronAPI.addPortfolioItem({
       kind: 'service',
       linkedProjectId: proj.id,
       name: proj.name,
@@ -635,11 +668,13 @@ async function syncSingleLauncher(proj) {
       tags: Array.isArray(proj.tags) ? [...proj.tags] : [],
       projectDir: proj.projectDir || '',
       composePath: proj.composePath || '',
-      devCommand: proj.devCommand || '',
-      frontendPort: proj.frontendPort || null,
-      frontendUrl: proj.frontendUrl || ''
+      devCommand: proj.devCommand || ''
     });
+    // The link mirrors both port roles from the authoritative Launcher record.
+    if (!(res && res.success !== false)) throw new Error(res?.error || '同步项目失败');
     emit('added', { kind: 'sync-single', name: proj.name });
+  } catch (err) {
+    emit('notify', { icon: '⚠️', msg: err.message });
   } finally {
     busy.value = false;
   }
@@ -650,6 +685,50 @@ const scanning = ref(false);
 const scannedRoot = ref('');
 const scanCandidates = ref([]);
 const scanFilter = ref('');
+const scanNotice = ref('');
+
+const scanPorts = computed(() => planScanPortConflicts(scanCandidates.value, props.launcherProjects, props.existingItems));
+const hasAvoidableConflict = computed(() => [...scanPorts.value.byId.values()].some((conflicts) => conflicts.resolvable));
+
+function scanAuthority(cand) {
+  return cand.inLauncher ? props.launcherProjects.find((p) => p.id === cand.linkedProjectId) || cand : cand;
+}
+
+function scanPortValue(cand, role) {
+  const source = scanAuthority(cand);
+  return (cand.inLauncher ? undefined : cand.portDraft[role.id]) ?? source[role.port] ?? source[role.detected] ?? '';
+}
+
+function invalidScanPort(cand, role) {
+  return !cand.inLauncher && Object.hasOwn(cand.portDraft, role.id) && parsePortDraft(cand.portDraft[role.id]) === undefined;
+}
+
+function scanConflictText(cand, role) {
+  const owners = scanPorts.value.byId.get(cand.id)?.[`${role.id}Conflicts`] || [];
+  const names = [...new Set(owners.map((owner) => owner.name || '其他项目'))];
+  return names.length ? `与 ${names.join('、')} 重复` : '';
+}
+
+function avoidScanConflicts() {
+  const { planned, existing } = scanPorts.value;
+  if (scanCandidates.value.some((cand) => cand.selected && cand.kind === 'service' && portRoles.some((role) => invalidScanPort(cand, role)))) {
+    scanNotice.value = invalidPortMessage;
+    return;
+  }
+  const updated = planned.map((item) => ({ ...item }));
+  const { resolvedCount, unresolvedIds } = autoResolveBatchPortConflicts(updated, existing);
+  const original = new Map(planned.map((item) => [item.id, item]));
+  const byId = new Map(updated.map((item) => [item.id, item]));
+  for (const cand of scanCandidates.value) {
+    const after = byId.get(cand.id);
+    if (!after) continue;
+    for (const role of portRoles) {
+      if (after[role.custom] !== original.get(cand.id)[role.custom]) cand.portDraft[role.id] = String(after[role.custom]);
+    }
+  }
+  const remaining = [...scanPorts.value.byId.values()].some((conflicts) => conflicts.hasConflict);
+  scanNotice.value = `已推荐 ${resolvedCount} 个端口${unresolvedIds.length || remaining ? '；固定端口、启动台权威端口或无可分配端口的冲突仍需处理' : ''}。`;
+}
 
 const filteredScanCandidates = computed(() => {
   const q = scanFilter.value.trim().toLowerCase();
@@ -673,14 +752,15 @@ async function chooseAndScanDir() {
   if (!picked || picked.canceled || !picked.dirPath) return;
 
   scanning.value = true;
-  scannedRoot.value = picked.dirPath;
+  scanNotice.value = '';
   try {
     const res = await window.electronAPI.scanPortfolioDirectory(picked.dirPath);
-    const list = Array.isArray(res?.candidates) ? res.candidates : [];
-    scanCandidates.value = list.map((c) => ({
-      ...c,
-      selected: !c.alreadyInPortfolio
-    }));
+    if (!res || res.success === false) throw new Error(res?.error || '扫描失败');
+    scannedRoot.value = picked.dirPath;
+    const list = Array.isArray(res.candidates) ? res.candidates : [];
+    scanCandidates.value = list.map((c) => ({ ...c, portDraft: {}, selected: !c.alreadyInPortfolio }));
+  } catch (err) {
+    emit('notify', { icon: '⚠️', msg: err.message });
   } finally {
     scanning.value = false;
   }
@@ -699,24 +779,12 @@ async function importScannedSelected() {
 
   busy.value = true;
   try {
-    const payload = chosen.map((c) => ({
-      kind: c.kind,
-      linkedProjectId: c.linkedProjectId || '',
-      name: c.name,
-      description: c.description || '',
-      tech: c.tech || 'Docker',
-      projectDir: c.projectDir || '',
-      composePath: c.composePath || '',
-      devCommand: c.devCommand || '',
-      appPath: c.appPath || '',
-      launchCommand: c.launchCommand || '',
-      githubUrl: c.githubUrl || '',
-      frontendPort: c.kind === 'service' ? c.frontendPort || null : null,
-      frontendUrl: c.kind === 'service' ? c.frontendUrl || '' : ''
-    }));
-    const res = await window.electronAPI.addPortfolioItemsBatch(payload);
-    emit('added', { kind: 'scan', count: res?.addedCount ?? chosen.length });
+    const res = await importScanSelection((items) => window.electronAPI.addPortfolioItemsBatch(items), chosen);
+    emit('added', { kind: 'scan', count: res.addedCount ?? chosen.length });
     emit('close');
+  } catch (err) {
+    scanNotice.value = err.message || '批量导入失败';
+    emit('notify', { icon: '⚠️', msg: scanNotice.value });
   } finally {
     busy.value = false;
   }

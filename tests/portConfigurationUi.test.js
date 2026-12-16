@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { autoResolveBatchPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
+import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, previewPortDraft } from '../src/utils/portConfiguration.js';
+import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
+import { ConfigStore } from '../electron/services/store.js';
+
+const service = (id, overrides = {}) => ({
+  id, name: id, kind: 'service', selected: true, launchMode: 'local',
+  frontendPort: 5173, backendPort: 8000, activeRoles: ['frontend', 'backend'], ...overrides
+});
+
+test('Phase 2 scan compares existing and selected items, preserves linked authority and recommends around the other role', () => {
+  const launcher = [service('blog', { backendPort: 8110 })];
+  const linked = service('already', { inLauncher: true, linkedProjectId: 'blog', frontendPort: 1234 });
+  const selected = service('selected', { portDraft: { backend: '5173' } });
+  const other = service('other', { frontendPort: 5174, backendPort: 8111 });
+  const unselected = service('unchecked', { selected: false, frontendPort: 5175 });
+  const { planned, existing, byId } = planScanPortConflicts([linked, selected, other, unselected], launcher, []);
+  assert.deepEqual(byId.get('selected').frontendConflicts.map(({ name }) => name), ['blog']);
+  assert.equal(byId.get('selected').samePortConflict, true);
+  assert.equal(byId.get('selected').resolvable, true);
+  assert.equal(byId.get('already').resolvable, false);
+  assert.equal(byId.has('unchecked'), false);
+  const result = autoResolveBatchPortConflicts(planned, existing);
+  assert.equal(result.resolvedCount, 2);
+  assert.deepEqual(result.unresolvedIds, []);
+  assert.equal(planned[0].customFrontendPort, 5175);
+  assert.equal(planned[0].customBackendPort, 5176);
+});
+
+test('Phase 2 failed scan import keeps selection and port draft; only edited custom fields are submitted on retry', async () => {
+  const selected = service('demo', { portDraft: { frontend: '5173', backend: '8200' }, portSources: { frontend: 'vite' }, hostPorts: [5173, 8000] });
+  const linked = service('linked', { inLauncher: true, linkedProjectId: 'launcher', portDraft: { backend: '9999' } });
+  const initial = structuredClone([selected, linked]);
+  let sent;
+  await assert.rejects(importScanSelection(async (payload) => {
+    sent = payload;
+    return { success: false, error: '保存失败：磁盘已满' };
+  }, [selected, linked]), /磁盘已满/);
+  assert.deepEqual([selected, linked], initial);
+  for (const key of ['selected', 'portDraft', 'portSources', 'frontendPort', 'hostPorts', 'customFrontendPort']) assert.ok(!(key in sent[0]));
+  assert.equal(sent[0].customBackendPort, 8200);
+  assert.equal(sent[1].linkedProjectId, 'launcher');
+  assert.ok(!('customBackendPort' in sent[1]));
+  assert.deepEqual(await importScanSelection(async () => ({ success: true, addedCount: 2 }), [selected, linked]), { success: true, addedCount: 2 });
+});
+
+test('Phase 2 detail drafts preserve independently edited roles, explicit reset, and reject malformed input', () => {
+  const saved = service('local', { detectedFrontendPort: 5173, detectedBackendPort: 8000, customFrontendPort: 5200, frontendPort: 5200 });
+  const draft = { frontend: '', backend: '8123' };
+  assert.deepEqual(portDraftUpdates(saved, draft), { customFrontendPort: null, customBackendPort: 8123 });
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(saved, draft)).map(({ port }) => port), [5173, 8123]);
+  assert.deepEqual(portDraftUpdates({ ...saved, frontendPort: 5210, customFrontendPort: 5210 }, draft), { customFrontendPort: null, customBackendPort: 8123 });
+  for (const port of ['-1', '0', '65536', '1.5', '1e3']) assert.throws(() => portDraftUpdates(saved, { backend: port }), /整数/);
+});
+
+test('Phase 2 Compose drafts replace rather than reserve old projected host ports and compact labels handle backend-only items', () => {
+  const item = service('compose', { launchMode: 'docker', composePath: '/demo/compose.yml', frontendPort: 5200, customFrontendPort: 5200,
+    detectedFrontendPort: 5173, backendPort: 8000, hostPorts: [5200, 8000, 5432], frontendServiceName: 'web', backendServiceName: 'api',
+    composePortSupport: { frontend: 'env', backend: 'fixed' },
+    parsedServices: [
+      { name: 'web', role: 'frontend', ports: [{ host: 5173, envVar: 'WEB_PORT' }] },
+      { name: 'api', role: 'backend', ports: [{ host: 8000 }] }
+    ] });
+  assert.deepEqual(getEffectiveBindings(previewPortDraft(item, { frontend: '5201', backend: '8200' })).map(({ port }) => port), [5201, 8000, 5432]);
+  assert.deepEqual(bindingPorts(item), [5200, 8000, 5432]);
+  assert.deepEqual(bindingPorts({ ...item, hostPorts: [] }), []);
+  assert.equal(formatPortPair(item), ':5200 / :8000');
+  assert.equal(formatPortPair({ frontendPort: null, backendPort: 8000 }), ':8000');
+  assert.equal(formatPortPair({ frontendPort: 8000, backendPort: 8000 }), ':8000');
+});
+
+test('Phase 2 reselecting a linked project directory replaces old Compose detection through the authority record', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-port-rebind-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const oldDir = path.join(root, 'old');
+  const newDir = path.join(root, 'new');
+  fs.mkdirSync(oldDir);
+  fs.mkdirSync(newDir);
+  const composePath = path.join(oldDir, 'compose.yml');
+  fs.writeFileSync(composePath, "services:\n  web:\n    ports: ['7171:80']\n");
+  fs.writeFileSync(path.join(newDir, 'requirements.txt'), 'fastapi\n');
+  const store = new ConfigStore(path.join(root, 'config.json'));
+  store.addProject({ id: 'project', projectType: 'compose', projectDir: oldDir, composePath, launchMode: 'docker' });
+  const item = store.addPortfolioItem({ linkedProjectId: 'project', kind: 'service', name: 'linked' });
+  const previous = { ...item, ...store.getProjects()[0] };
+  store.updatePortfolioItem(item.id, trustedPortUpdates({ projectDir: newDir }, previous));
+  const updated = store.getProjects()[0];
+  assert.equal(updated.composePath, '');
+  assert.equal(updated.launchMode, 'local');
+  assert.equal(updated.projectType, 'local');
+  const { projection } = inspectProjectPorts(updated);
+  assert.equal(projection.frontendPort, null);
+  assert.equal(projection.backendPort, 8000);
+  assert.equal(store.getPortfolioItems()[0].projectDir, newDir);
+});
+
+test('Phase 2 preserves modal and IPC routing contracts for two-way refresh, restore and retry', () => {
+  const read = (file) => fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+  const app = read('App.vue');
+  for (const fn of ['saveProjectChanges', 'handleUpdatePortfolioItem']) {
+    const body = app.split(`async function ${fn}(`)[1].split('\nasync function ')[0];
+    assert.match(body, /res && res\??\.success !== false/);
+    assert.match(body, /await refreshProjects\(\{ includePortfolio: true \}\)/);
+    assert.match(body, /return false/);
+  }
+  const scan = read('components/AddPortfolioModal.vue').split('async function importScannedSelected()')[1].split('// --- Tab 3')[0];
+  assert.ok(scan.indexOf('await importScanSelection') < scan.indexOf("emit('close')"));
+  assert.doesNotMatch(scan.split('catch (err)')[1], /emit\('close'\)|scanCandidates\.value\s*=/);
+  const project = read('components/ProjectDetailModal.vue');
+  assert.match(project, /props\.project\?\.frontendPort \?\? props\.project\?\.backendPort/);
+  assert.doesNotMatch(project, /docker-watch|混合开发|localhost:3000/);
+  const portfolio = read('components/PortfolioDetailModal.vue');
+  assert.match(portfolio, /<PortConfiguration\s+v-if="form.kind === 'service'"/);
+  const editor = read('components/PortConfiguration.vue');
+  assert.match(editor, /persist\(\{ \[role\.custom\]: null \}/);
+  assert.match(editor, /watch\(\(\) => props\.item\.id,/);
+});

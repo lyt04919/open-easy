@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { findProjectIdentity } from '../../shared/portConflictPlanner.js';
 
 const CONFIG_DIR = path.join(os.homedir(), '.open-easy');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
@@ -161,6 +162,64 @@ function normalizeGitHubKey(rawInput) {
   }
 }
 
+const portFields = ['frontendPort', 'backendPort', 'customFrontendPort', 'customBackendPort', 'detectedFrontendPort', 'detectedBackendPort'];
+const authorityFields = [...portFields, 'projectType', 'frontendUrl', 'frontendUrlSource', 'projectDir', 'composePath', 'appPath', 'devCommand', 'composeOverride', 'launchMode', 'processMode', 'healthCheckUrl', 'readyTimeoutMs', 'middlewareServices'];
+export const PORT_VALIDATION_ERROR = '端口号必须为 1–65535 的整数';
+
+export function validatePorts(updates) {
+  for (const key of portFields) {
+    const port = updates?.[key];
+    if (port != null && (!Number.isInteger(port) || port < 1 || port > 65535)) throw new Error(PORT_VALIDATION_ERROR);
+  }
+}
+
+export function projectPortUrl(url, port) {
+  if (!url) return port ? `http://localhost:${port}` : '';
+  try {
+    const endpoint = new URL(url);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) return url;
+    if (!port) return '';
+    endpoint.port = port;
+    return endpoint.href.replace(/\/$/, url.endsWith('/') ? '/' : '');
+  } catch { return url; }
+}
+
+function normalizePortUpdates(updates, previous = {}) {
+  validatePorts(updates);
+  for (const field of portFields) if (updates[field] === undefined) delete updates[field];
+  for (const side of ['Frontend', 'Backend']) {
+    const value = updates[`custom${side}Port`];
+    if (value === undefined) {
+      const previousCustom = previous[`custom${side}Port`];
+      const legacy = `${side.toLowerCase()}Port`;
+      if (previousCustom != null && updates[legacy] !== undefined) updates[legacy] = previousCustom;
+      if (side === 'Frontend' && previousCustom != null && updates.frontendUrl !== undefined) {
+        updates.frontendUrl = projectPortUrl(updates.frontendUrl, previousCustom);
+      }
+      continue;
+    }
+    const port = value ?? (updates[`detected${side}Port`] !== undefined ? updates[`detected${side}Port`] : previous[`detected${side}Port`]) ?? null;
+    updates[`${side.toLowerCase()}Port`] = port;
+    if (side !== 'Frontend') continue;
+    const url = updates.frontendUrl ?? previous.frontendUrl ?? '';
+    if (value !== null || (previous.customFrontendPort && (parsePortFromUrl(url) ?? (/^https:/i.test(url) ? 443 : /^http:/i.test(url) ? 80 : null)) === previous.customFrontendPort)) {
+      updates.frontendUrl = projectPortUrl(url, port);
+    }
+  }
+  return updates;
+}
+
+function mirrorAuthority(item, project) {
+  let changed = false;
+  for (const key of authorityFields) {
+    if (project[key] === item[key]) continue;
+    if (project[key] === undefined) delete item[key];
+    else item[key] = project[key];
+    changed = true;
+  }
+  return changed;
+}
+
 function isSamePortfolioItem(existing, incoming) {
   if (!existing || !incoming) return false;
   if (existing.id && incoming.id && existing.id === incoming.id) return true;
@@ -181,7 +240,7 @@ function isSamePortfolioItem(existing, incoming) {
 
   const dirA = normalizePathKey(existing.projectDir);
   const dirB = normalizePathKey(incoming.projectDir);
-  if (exKind === inKind && dirA && dirB && dirA === dirB) return true;
+  if (exKind === inKind && composeA === composeB && dirA && dirA === dirB) return true;
 
   if (exKind === 'github' && inKind === 'github') {
     const ghA = normalizeGitHubKey(existing.githubUrl);
@@ -439,11 +498,12 @@ class ConfigStore {
     const proj = this.data.projects.find((p) => p.id === id);
     if (proj) {
       const prevIcon = proj.customIcon;
-      const nextUpdates = updates && typeof updates === 'object' ? { ...updates } : {};
+      const nextUpdates = normalizePortUpdates({ ...updates }, proj);
       if ('customIcon' in nextUpdates && typeof nextUpdates.customIcon === 'string') {
         nextUpdates.customIcon = this.externalizeIcon(id, nextUpdates.customIcon);
       }
       Object.assign(proj, nextUpdates);
+      this._mirrorProject(proj);
       this.save();
       if ('customIcon' in nextUpdates && prevIcon && prevIcon !== proj.customIcon) {
         this.cleanupOrphanIcon(prevIcon);
@@ -463,12 +523,20 @@ class ConfigStore {
     return null;
   }
 
+  _mirrorProject(project) {
+    for (const item of this.getPortfolioItems()) {
+      if (item.linkedProjectId === project.id && mirrorAuthority(item, project)) item.updatedAt = Date.now();
+    }
+  }
+
   addProject(project) {
-    const incoming = project && typeof project === 'object' ? { ...project } : project;
+    const existingIndex = this.data.projects.findIndex((p) => isSameProject(p, project));
+    const existing = this.data.projects[existingIndex];
+    const incoming = normalizePortUpdates({ ...project }, existing);
+    if (existing?.id) incoming.id = existing.id;
     if (incoming && typeof incoming.customIcon === 'string') {
       incoming.customIcon = this.externalizeIcon(incoming.id, incoming.customIcon);
     }
-    const existingIndex = this.data.projects.findIndex((p) => isSameProject(p, incoming));
     let prevIcon = null;
     if (existingIndex >= 0) {
       prevIcon = this.data.projects[existingIndex].customIcon;
@@ -476,6 +544,7 @@ class ConfigStore {
     } else {
       this.data.projects.push(incoming);
     }
+    this._mirrorProject(this.data.projects[existingIndex] || incoming);
     this.save();
     if (prevIcon && prevIcon !== incoming?.customIcon && existingIndex >= 0) {
       this.cleanupOrphanIcon(prevIcon);
@@ -565,11 +634,13 @@ class ConfigStore {
       !existing?.linkedProjectId &&
       typeof incoming.frontendUrl === 'string' &&
       incoming.frontendUrl.trim() &&
-      incoming.frontendPort === undefined
+      incoming.customFrontendPort === undefined && incoming.frontendPort === undefined
     ) {
       const parsedPort = parsePortFromUrl(incoming.frontendUrl);
       if (parsedPort) incoming.frontendPort = parsedPort;
     }
+    normalizePortUpdates(incoming, existing || {});
+    const authority = this.data.projects.find((p) => p.id === (incoming.linkedProjectId ?? existing?.linkedProjectId));
     if (typeof incoming.customIcon === 'string') {
       incoming.customIcon = this.externalizeIcon(id, incoming.customIcon);
     }
@@ -591,6 +662,7 @@ class ConfigStore {
         createdAt: existing.createdAt || incoming.createdAt || now,
         updatedAt: now
       };
+      if (authority) mirrorAuthority(merged, authority);
       this.data.portfolioItems[existingIndex] = merged;
       return { item: merged, isUpdate: true, prevIcon };
     }
@@ -604,6 +676,7 @@ class ConfigStore {
       createdAt: incoming.createdAt || now,
       updatedAt: now
     };
+    if (authority) mirrorAuthority(created, authority);
     this.data.portfolioItems.push(created);
     return { item: created, isUpdate: false, prevIcon: null };
   }
@@ -621,6 +694,7 @@ class ConfigStore {
     if (!Array.isArray(items) || items.length === 0) {
       return { addedCount: 0, updatedCount: 0, items: this.getPortfolioItems() };
     }
+    items.forEach(validatePorts);
     let addedCount = 0;
     let updatedCount = 0;
     const replacedIcons = [];
@@ -647,16 +721,18 @@ class ConfigStore {
     const item = list.find((p) => p.id === id);
     if (!item) return null;
     const prevIcon = item.customIcon;
-    const nextUpdates = updates && typeof updates === 'object' ? { ...updates } : {};
+    const nextUpdates = { ...updates };
+    validatePorts(nextUpdates);
+    const authority = this.data.projects.find((p) => p.id === (nextUpdates.linkedProjectId ?? item.linkedProjectId));
+    const wasLinked = this.data.projects.some((p) => p.id === item.linkedProjectId);
     if ('githubUrl' in nextUpdates && typeof nextUpdates.githubUrl === 'string') {
       nextUpdates.githubUrl = normalizeGitHubUrl(nextUpdates.githubUrl);
     }
     if (
       'frontendUrl' in nextUpdates &&
       typeof nextUpdates.frontendUrl === 'string' &&
-      !('frontendPort' in nextUpdates) &&
-      (nextUpdates.kind || item.kind || 'service') === 'service' &&
-      !item.linkedProjectId
+      nextUpdates.frontendPort === undefined && nextUpdates.customFrontendPort === undefined &&
+      (nextUpdates.kind || item.kind || 'service') === 'service' && !authority
     ) {
       const parsedPort = parsePortFromUrl(nextUpdates.frontendUrl);
       if (parsedPort) nextUpdates.frontendPort = parsedPort;
@@ -664,12 +740,31 @@ class ConfigStore {
     if ('customIcon' in nextUpdates && typeof nextUpdates.customIcon === 'string') {
       nextUpdates.customIcon = this.externalizeIcon(id, nextUpdates.customIcon);
     }
-    Object.assign(item, nextUpdates, { updatedAt: Date.now() });
+    if (authority) {
+      const forwarded = {};
+      if (wasLinked && authority.id === item.linkedProjectId) {
+        for (const key of authorityFields) if (nextUpdates[key] !== undefined) forwarded[key] = nextUpdates[key];
+      } else {
+        for (const key of ['customFrontendPort', 'customBackendPort']) {
+          if (authority[key] === undefined && item[key] !== undefined) forwarded[key] = item[key];
+        }
+      }
+      Object.assign(authority, normalizePortUpdates(forwarded, authority));
+      Object.assign(item, nextUpdates, { updatedAt: Date.now() });
+      this._mirrorProject(authority);
+    } else {
+      Object.assign(item, normalizePortUpdates(nextUpdates, item), { updatedAt: Date.now() });
+    }
     this.save();
     if ('customIcon' in nextUpdates && prevIcon && prevIcon !== item.customIcon) {
       this.cleanupOrphanIcon(prevIcon);
     }
-    return item;
+    if (!authority) return item;
+    return {
+      ...item,
+      frontendPort: authority.customFrontendPort ?? authority.detectedFrontendPort ?? authority.frontendPort ?? null,
+      backendPort: authority.customBackendPort ?? authority.detectedBackendPort ?? authority.backendPort ?? null
+    };
   }
 
   _getReadmeFilePath(itemId) {
@@ -912,19 +1007,9 @@ class ConfigStore {
 
     for (const proj of projects) {
       if (!proj) continue;
-      const projDirNorm = normalizePathKey(proj.projectDir);
-      const composeNorm = normalizePathKey(proj.composePath);
-
-      const matched = portfolio.find((item) => {
-        if (!item) return false;
-        if (item.linkedProjectId && item.linkedProjectId === proj.id) return true;
-        if ((item.kind || 'service') !== 'service') return false;
-        const itemCompose = normalizePathKey(item.composePath);
-        const itemDir = normalizePathKey(item.projectDir);
-        if (composeNorm && itemCompose && composeNorm === itemCompose) return true;
-        if (projDirNorm && itemDir && projDirNorm === itemDir) return true;
-        return false;
-      });
+      const matched = findProjectIdentity(portfolio.filter((item) => item &&
+        (item.linkedProjectId === proj.id || ((item.kind || 'service') === 'service' && !projects.some((p) => p.id === item.linkedProjectId)))),
+      proj, { linkedId: proj.id });
 
       if (matched) {
         let changed = false;
@@ -932,13 +1017,8 @@ class ConfigStore {
           matched.linkedProjectId = proj.id;
           changed = true;
         }
-        const syncFields = ['projectDir', 'composePath', 'devCommand', 'frontendPort', 'frontendUrl'];
-        for (const key of syncFields) {
-          if (proj[key] !== undefined && matched[key] !== proj[key]) {
-            matched[key] = proj[key];
-            changed = true;
-          }
-        }
+        changed = mirrorAuthority(matched, proj) || changed;
+        this._mirrorProject(proj);
         if (changed) {
           matched.updatedAt = Date.now();
           dirty = true;
@@ -947,7 +1027,7 @@ class ConfigStore {
       } else {
         const now = Date.now();
         const newId = `pf_${proj.id || now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        portfolio.push({
+        const created = {
           id: newId,
           kind: 'service',
           linkedProjectId: proj.id,
@@ -967,7 +1047,9 @@ class ConfigStore {
           frontendUrl: proj.frontendUrl || '',
           createdAt: now,
           updatedAt: now
-        });
+        };
+        mirrorAuthority(created, proj);
+        portfolio.push(created);
         addedCount++;
         dirty = true;
       }
@@ -1027,20 +1109,23 @@ class ConfigStore {
     return JSON.stringify(exportData, null, 2);
   }
 
-  importConfig(jsonString) {
+  importConfig(jsonString, enrich = (item) => item) {
     try {
       const parsed = JSON.parse(jsonString);
       if (!parsed || !Array.isArray(parsed.projects)) {
         throw new Error('导入的配置文件格式不正确，缺少 projects 列表');
       }
+      parsed.projects.forEach(validatePorts);
+      if (Array.isArray(parsed.portfolioItems)) parsed.portfolioItems.forEach(validatePorts);
       const replacedIcons = [];
       for (const rawProj of parsed.projects) {
         if (rawProj && (rawProj.composePath || rawProj.projectDir)) {
-          const p = { ...rawProj };
+          const idx = this.data.projects.findIndex((item) => isSameProject(item, rawProj));
+          const p = normalizePortUpdates(enrich({ ...rawProj }), this.data.projects[idx]);
+          if (idx >= 0) p.id = this.data.projects[idx].id;
           if (typeof p.customIcon === 'string') {
             p.customIcon = this.externalizeIcon(p.id, p.customIcon);
           }
-          const idx = this.data.projects.findIndex((item) => isSameProject(item, p));
           if (idx >= 0) {
             const prevIcon = this.data.projects[idx].customIcon;
             if (prevIcon && prevIcon !== p.customIcon) {
@@ -1058,13 +1143,14 @@ class ConfigStore {
             rawItem &&
             (rawItem.name || rawItem.appPath || rawItem.projectDir || rawItem.githubUrl || rawItem.linkedProjectId)
           ) {
-            const res = this._mergePortfolioItemInternal(rawItem);
+            const res = this._mergePortfolioItemInternal(enrich({ ...rawItem }));
             if (res.prevIcon && res.prevIcon !== res.item?.customIcon) {
               replacedIcons.push(res.prevIcon);
             }
           }
         }
       }
+      for (const project of this.data.projects) this._mirrorProject(project);
       if (parsed.settings) {
         this.data.settings = { ...this.data.settings, ...parsed.settings };
       }

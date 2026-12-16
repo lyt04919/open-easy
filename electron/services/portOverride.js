@@ -1,0 +1,186 @@
+import path from 'node:path';
+import { commandRoles, getEffectiveBindings, isPortEnvKey } from '../../shared/portConflictPlanner.js';
+import { explicitCommandPort, portNumber, readPortConfig } from './portDetector.js';
+
+const rolePort = { frontend: 'FrontendPort', backend: 'BackendPort' };
+const keys = { frontend: ['FRONTEND_PORT', 'VITE_PORT', 'WEB_PORT'], backend: ['BACKEND_PORT', 'SERVER_PORT', 'API_PORT'] };
+
+// Preserve original quoting; do not rewrite shell expansions, redirects, or control operators.
+function words(command) {
+  const tokens = command.match(/(?:'[^']*'|"[^"$`\\]*"|[^\s'"\\$`;&|<>()#*?\[\]]+)+/g) || [];
+  return tokens.join(' ') === command.trim().replace(/(?:'[^']*'|"[^"]*")|\s+/g, (part) => /^\s/.test(part) ? ' ' : part) ? tokens : null;
+}
+const unquote = (word = '') => word.replace(/^(['"])(.*)\1$/, '$2');
+const composite = (body) => /[;&|\n]|\b(?:concurrently|npm-run-all|run-p|run-s)\b/.test(body);
+
+function adapter(body) {
+  if (/^(?:vite)(?:\s|$)/.test(body)) return ['frontend', '--port', 'vite'];
+  if (/^next\s+dev\b/.test(body)) return ['frontend', '-p'];
+  if (/^(?:(?:nuxt|nuxi|astro)\s+dev|(?:ng|vue-cli-service)\s+serve)\b/.test(body)) return ['frontend', '--port'];
+  if (/^python3?\s+-m\s+http\.server\b/.test(body)) return ['frontend', '', 'http'];
+  if (/^(?:(?:python3?\s+-m\s+)?uvicorn\b|flask\s+run\b)/.test(body)) return ['backend', '--port'];
+  if (/^python3?\s+manage\.py\s+runserver\b/.test(body)) return ['backend', '', 'django'];
+  return null;
+}
+
+function replaceFlags(args, flag, port, vite) {
+  const next = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = unquote(args[i]);
+    if (/^(?:--port|-p)(?:=|$)/.test(word)) {
+      if (!word.includes('=')) {
+        if (!args[i + 1] || /^-/.test(args[i + 1])) return null;
+        i++;
+      }
+    } else if (vite && /^--strictPort(?:=|$)/.test(word)) {
+      if (word === '--strictPort' && /^(?:true|false)$/.test(args[i + 1])) i++;
+    } else next.push(args[i]);
+  }
+  return [...next, flag, String(port), ...(vite ? ['--strictPort'] : [])];
+}
+
+function rewrite(command, tokens, cli, pkg, port) {
+  if (!tokens || !cli) return null;
+  const [, flag, kind] = cli;
+  if (pkg) {
+    if (!flag || !words(pkg.body) || composite(pkg.body)) return null;
+    const args = tokens.slice(pkg.length);
+    if (args[0] === '--') args.shift();
+    if (args.includes('--') || words(pkg.body).includes('--')) return null;
+    // Some parsers reject repeated options in the script body. Keep the package
+    // runner only when it can safely forward flags, otherwise use env-only.
+    if (/(?:\s)(?:-p|--port)(?:[=\s]|$)/.test(pkg.body) && !/^(?:vite|next|nuxt|nuxi|astro)\b/.test(pkg.body)) return null;
+    const next = replaceFlags(args, flag, port, kind === 'vite');
+    return next && [...tokens.slice(0, pkg.length), ...(pkg.manager === 'npm' ? ['--'] : []), ...next].join(' ');
+  }
+  if (tokens.includes('--')) return null;
+  if (kind === 'http' || kind === 'django') {
+    const args = tokens.slice(3);
+    if (kind === 'http') {
+      const position = args.findIndex((arg, i) => /^\d+$/.test(unquote(arg)) && !['--bind', '-b', '--directory', '-d', '--protocol', '-p'].includes(args[i - 1]));
+      if (position >= 0) args[position] = String(port);
+      else args.unshift(String(port));
+    } else {
+      const position = args.findIndex((arg) => /^(?:[^\s]+:)?\d+$/.test(unquote(arg)));
+      if (position >= 0) args[position] = args[position].replace(/\d+(?=['"]?$)/, String(port));
+      else args.unshift(String(port));
+    }
+    return [...tokens.slice(0, 3), ...args].join(' ');
+  }
+  const executable = command.match(/^(?:python3?\s+-m\s+uvicorn|(?:next|nuxt|nuxi|astro|ng|vue-cli-service|flask)\s+\S+|\S+)/)?.[0];
+  const count = executable?.split(/\s+/).length || 1;
+  const next = replaceFlags(tokens.slice(count), flag, port, kind === 'vite');
+  return next && [...tokens.slice(0, count), ...next].join(' ');
+}
+
+export function planLocalLaunch(project = {}, detected = project) {
+  const command = String(project.devCommand || project.command || '').trim();
+  const root = project.projectDir || project.cwd || '';
+  const cd = command.match(/^(cd\s+("[^"$`\\]+"|'[^']+'|[\w./-]+)\s*&&\s*)/);
+  const sub = cd ? unquote(cd[2]) : '.';
+  const cwd = path.resolve(root || '.', sub);
+  const body = cd ? command.slice(cd[0].length) : command;
+  const tokens = words(body);
+  const pm = body.match(/^(npm|pnpm|yarn|bun)\s+(?:(run)\s+)?([\w:-]+)(?=\s|$)/);
+  let pkg;
+  if (root && pm && (pm[1] !== 'npm' || pm[2] || pm[3] === 'start')) {
+    try {
+      const script = JSON.parse(readPortConfig(root, path.join(cwd, 'package.json')))?.scripts?.[pm[3]];
+      if (typeof script === 'string') pkg = { body: script.trim(), length: pm[2] ? 3 : 2, manager: pm[1] };
+    } catch {}
+  }
+  const inspected = pkg?.body || body;
+  const cli = adapter(inspected);
+  const shell = /^(?:(?:bash|sh|zsh)\s|\S+\.(?:sh|command)(?:\s|$))/.test(body);
+  const multi = composite(body) || composite(inspected) || shell;
+  const available = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] || detected[`detected${rolePort[role]}`] || project[`${role}Port`] || project[`custom${rolePort[role]}`]);
+  const dirRoles = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] && path.resolve(root || '.', detected[`${role}Dir`]) === cwd);
+  if (cd && !dirRoles.length) {
+    const leaf = path.basename(cwd);
+    if (/^(?:front(?:end)?|web|client|ui|admin|portal)$/.test(leaf)) dirRoles.push('frontend');
+    if (/^(?:back(?:end)?|api|server|services?|core)$/.test(leaf)) dirRoles.push('backend');
+  }
+  const commandMatches = commandRoles(inspected);
+  const opaque = shell || /\b(?:concurrently|npm-run-all|run-p|run-s)\b/.test(inspected);
+  const otherDir = /(?:&&|;|\|)\s*cd\s/.test(inspected);
+  const multiRoles = opaque || otherDir ? [...new Set([...available, ...commandMatches])] : [...new Set([...dirRoles, ...commandMatches])];
+  const activeRoles = !command ? [] : multi
+    ? (multiRoles.length ? multiRoles : available.length ? available : ['frontend'])
+    : cd && dirRoles.length === 1 ? dirRoles
+      : cli ? [cli[0]] : commandMatches.length ? commandMatches
+        : dirRoles.length === 1 ? dirRoles : available.length === 1 ? available
+          : (/^node\b/.test(inspected) && available.includes('backend')) ? ['backend'] : ['frontend'];
+  let finalCommand = command;
+  const env = {};
+  const localOverrideSupport = { frontend: 'none', backend: 'none' };
+  const launchPorts = { frontendPort: null, backendPort: null };
+  const configuredPorts = { ...launchPorts };
+  const bindings = [];
+  const envOverrideRoles = new Set();
+  for (const role of activeRoles) {
+    const suffix = rolePort[role];
+    const custom = portNumber(project[`custom${suffix}`]);
+    const sameRole = !multi && cli?.[0] === role && tokens;
+    const rewritten = sameRole && rewrite(body, tokens, cli, pkg, custom ?? 1024);
+    const inlineAssignment = /^(?:env\s+)?[A-Za-z_]\w*=/.test(inspected);
+    const envOnly = !inlineAssignment && (multi || Boolean(detected.portEnvKeys?.[role]) ||
+      /^(?:npm|pnpm|yarn|bun|node|mvnw?|\.\/mvnw|gradlew?|\.\/gradlew|java)\b/.test(inspected));
+    const support = rewritten ? 'cli+env' : envOnly ? 'env-only' : 'unsupported';
+    localOverrideSupport[role] = support;
+    const explicit = !multi && (cli?.[0] === role || commandMatches.includes(role))
+      ? explicitCommandPort(pkg ? `${inspected} ${tokens?.slice(pkg.length).join(' ') || ''}` : body, role)
+      : null;
+    const base = explicit?.port ?? portNumber(detected[`detected${suffix}`]) ?? portNumber(project[`${role}Port`]);
+    configuredPorts[`${role}Port`] = custom ?? base;
+    if (custom && support !== 'unsupported') {
+      const other = role === 'frontend' ? 'backend' : 'frontend';
+      const key = detected.portEnvKeys?.[role];
+      const injected = [...keys[role]];
+      if (activeRoles.length === 1) injected.push('PORT');
+      if (isPortEnvKey(key) && (activeRoles.length === 1 ||
+          (key !== 'PORT' && !keys[other].includes(key) && key !== detected.portEnvKeys?.[other]))) injected.push(key);
+      for (const name of injected) env[name] = String(custom);
+      if (rewritten) finalCommand = `${cd?.[0] || ''}${rewritten}`;
+    }
+    const envOverride = custom && support === 'env-only';
+    const port = custom && (rewritten || envOverride) ? custom : base;
+    launchPorts[`${role}Port`] = port;
+    const binding = { port, role, source: detected.portSources?.[role] || 'local', overridable: support !== 'unsupported' };
+    const lowConfidence = !envOverride && port === base && /^(?:Go|Rust) 默认$/.test(detected.portSources?.[role] || '');
+    if (port && !lowConfidence) bindings.push(binding);
+    if (envOverride) envOverrideRoles.add(role);
+  }
+  // Composite scripts can ignore injected keys. Only the overridden roles need
+  // discovery; other roles keep their definite launch ports and preflight bindings.
+  if (activeRoles.length > 1 && envOverrideRoles.size) {
+    for (const role of activeRoles) {
+      if (envOverrideRoles.has(role) || !bindings.some(binding => binding.role === role)) launchPorts[`${role}Port`] = null;
+    }
+  }
+  const entryRole = activeRoles.includes('frontend') ? 'frontend' : 'backend';
+  const entryPort = launchPorts[`${entryRole}Port`] ?? bindings.find(({ role }) => role === entryRole)?.port ?? null;
+  return { command: finalCommand, env, activeRoles, bindings, launchPorts, entryPort,
+    configuredPorts, localOverrideSupport, envPortOverride: envOverrideRoles.size > 0,
+    overrideSupport: activeRoles.length === 1 ? localOverrideSupport[activeRoles[0]] : activeRoles.length ? 'env-only' : 'none' };
+}
+
+export const buildLocalPortOverrides = planLocalLaunch;
+
+export function buildComposeLaunchPlan(project, inspected = project) {
+  const portSupport = inspected.composePortSupport || { frontend: 'none', backend: 'none' };
+  const env = {};
+  for (const [role, suffix] of Object.entries(rolePort)) {
+    const key = inspected.composePortEnvVars?.[role];
+    const port = portNumber(project[`custom${suffix}`]);
+    if (portSupport[role] === 'env' && isPortEnvKey(key) && port) env[key] = String(port);
+  }
+  const effectivePorts = { frontendPort: null, backendPort: null, hostPorts: [] };
+  const bindings = getEffectiveBindings({ ...project, ...inspected, launchMode: 'docker',
+    composePortSupport: portSupport, frontendPort: inspected.frontendPort, backendPort: inspected.backendPort,
+    detectedFrontendPort: inspected.frontendPort, detectedBackendPort: inspected.backendPort, hostPorts: inspected.hostPorts || [] });
+  for (const { port, role } of bindings) {
+    if (role in rolePort) effectivePorts[`${role}Port`] ??= port;
+    if (!effectivePorts.hostPorts.includes(port)) effectivePorts.hostPorts.push(port);
+  }
+  return { composePath: project.composePath || '', overrideFile: inspected.overrideFile ?? project.overrideFile ?? project.composeOverride ?? project.composeOverrideFile ?? '', env, effectivePorts, portSupport };
+}

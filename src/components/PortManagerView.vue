@@ -186,6 +186,7 @@
               <div class="min-w-0 pr-1">
                 <div class="flex items-center space-x-1.5">
                   <span class="font-bold text-zinc-900 dark:text-zinc-100 truncate text-[13px]">{{ row.command }}</span>
+                  <span v-if="row.portRole" class="shrink-0 text-[11px] text-zinc-600 dark:text-zinc-300">{{ row.portRole }}</span>
                   <!-- Conflict / Project / Service Type Badge -->
                   <span
                     v-if="row.isConflict"
@@ -336,9 +337,13 @@ import {
   FolderOpen,
   Power
 } from 'lucide-vue-next';
+import { collectOccupiedPorts } from '../../shared/portConflictPlanner.js';
+import { bindingPorts } from '../utils/portConfiguration.js';
 
 const props = defineProps({
   initialCategory: { type: String, default: 'dev' },
+  projects: { type: Array, default: () => [] },
+  portfolioItems: { type: Array, default: () => [] },
   searchQuery: {
     type: String,
     default: ''
@@ -401,7 +406,16 @@ const systemGroupCount = computed(() => {
 
 // Group system processes by PID so multi-port apps (WeChat, rapportd, ControlCenter) don't spam 5 rows
 const displayedRows = computed(() => {
-  let list = portsList.value;
+  const configured = collectOccupiedPorts(props.projects, props.portfolioItems);
+  const listed = new Map([...props.portfolioItems, ...props.projects].map((item) => [item.id, bindingPorts(item)]));
+  let list = portsList.value.map((row) => {
+    // Keep the main-process owner/classification. Use the same configured
+    // bindings only to annotate the role of an already attributed port.
+    const roles = new Set((configured.get(row.port) || [])
+      .filter((owner) => owner.name === row.projectName && listed.get(owner.id)?.includes(row.port))
+      .map(({ role }) => ({ frontend: '前端', backend: '后端' })[role]).filter(Boolean));
+    return { ...row, portRole: [...roles].join(' / ') };
+  });
 
   // 1. Category Filter
   if (activeCategory.value === 'conflict') {
@@ -425,7 +439,7 @@ const displayedRows = computed(() => {
         (p.serviceType && p.serviceType.toLowerCase().includes(q)) ||
         (p.fullCommand && p.fullCommand.toLowerCase().includes(q)) ||
         (p.cwd && p.cwd.toLowerCase().includes(q)) ||
-        (p.projectName && p.projectName.toLowerCase().includes(q))
+        (p.projectName && p.projectName.toLowerCase().includes(q)) || p.portRole.includes(q)
     );
   }
 
