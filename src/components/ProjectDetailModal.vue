@@ -279,7 +279,7 @@
 
               <div class="flex flex-wrap items-center gap-1">
                 <button
-                  v-if="project.backendPort && project.backendPort !== project.frontendPort"
+                  v-if="showBackendPortBadge(project, mainEntryPort)"
                   @click="copyText(`http://localhost:${project.backendPort}`, 'backend_url', '后端地址')"
                   title="复制后端地址"
                   class="oil-btn rounded-md bg-zinc-200/70 px-1.5 py-1 text-[11px] font-mono text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-700/70 dark:text-zinc-200 cursor-pointer"
@@ -883,6 +883,7 @@
 <script setup>
 import LocalLaunchSettings from './LocalLaunchSettings.vue';
 import PortConfiguration from './PortConfiguration.vue';
+import { endpointPort, showBackendPortBadge } from '../utils/portConfiguration.js';
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import {
   X,
@@ -1209,6 +1210,7 @@ const localEntryUrl = computed(() => {
   return port ? `http://localhost:${port}` : '';
 });
 const displayEntryUrl = computed(() => props.project?.frontendUrl || localEntryUrl.value);
+const mainEntryPort = computed(() => endpointPort(displayEntryUrl.value));
 const operating = ref(false);
 const operatingServices = ref({});
 const pinging = ref(false);

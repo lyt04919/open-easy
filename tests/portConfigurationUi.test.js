@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { autoResolveBatchPortConflicts, detectConfiguredPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
-import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, portRetryOccupiedSet, previewPortDraft, resolvePortConflictTarget, suggestPortRetry } from '../src/utils/portConfiguration.js';
+import { bindingPorts, endpointPort, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, portRetryOccupiedSet, previewPortDraft, resolvePortConflictTarget, showBackendPortBadge, suggestPortRetry, visiblePortRoles } from '../src/utils/portConfiguration.js';
 import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
 import { inspectComposeFile } from '../electron/services/composeParser.js';
 import { ConfigStore } from '../electron/services/store.js';
@@ -218,7 +218,7 @@ test('feedback exposes role selection, validation, fixed mapping guidance and se
   const feedback = fs.readFileSync(new URL('../src/components/LaunchFeedback.vue', import.meta.url), 'utf8');
   assert.match(feedback, /v-if="initialTarget.ambiguous"/);
   assert.match(feedback, /:aria-invalid="Boolean\(portError\)"/);
-  assert.match(feedback, /'switch-port', \{ role: portTarget.value.role, port: newPort.value \}/);
+  assert.match(feedback, /'switch-port', \{\s*role: target.role, port: newPort.value,\s*portRetryContext: \{ targetMode: portLaunchMode\(attemptedProject.value\), role: target.role, expectedPort: target.currentPort \}/);
   assert.match(feedback, /v-if="!portTarget.role">.*固定服务映射.*端口管理/);
   assert.match(feedback, /v-else-if="portTarget.docker">.*固定端口映射.*\$\{VAR\}/);
   assert.match(feedback, /'port-settings'\)">打开端口设置/);
@@ -231,8 +231,10 @@ test('Phase 2 preserves modal and IPC routing contracts for two-way refresh, res
     const body = app.split(`async function ${fn}(`)[1].split('\nasync function ')[0];
     assert.match(body, /res && res\??\.success !== false/);
     assert.match(body, /await refreshProjects\(\{ includePortfolio: true \}\)/);
-    assert.match(body, /return false/);
+    assert.match(body, /return configSaveFailure\(res, portUpdate,/);
+    assert.match(body, /return reportPortSave\(res, /);
   }
+  assert.match(app, /if \(!portUpdate\) return false;\s*return \{ \.\.\.result, success: false,/);
   const scan = read('components/AddPortfolioModal.vue').split('async function importScannedSelected()')[1].split('// --- Tab 3')[0];
   assert.ok(scan.indexOf('await importScanSelection') < scan.indexOf("emit('close')"));
   assert.doesNotMatch(scan.split('catch (err)')[1], /emit\('close'\)|scanCandidates\.value\s*=/);
@@ -244,4 +246,47 @@ test('Phase 2 preserves modal and IPC routing contracts for two-way refresh, res
   const editor = read('components/PortConfiguration.vue');
   assert.match(editor, /persist\(\{ \[role\.custom\]: null \}/);
   assert.match(editor, /watch\(\(\) => props\.item\.id,/);
+  assert.match(project, /showBackendPortBadge\(project, mainEntryPort\)/);
+  assert.match(portfolio, /showBackendPortBadge\(item, mainEntryPort\)/);
+});
+
+test('single-role metadata filters hidden fields before parsing and retains historical and unknown roles', () => {
+  const item = service('ledger', { rolePresence: { frontend: 'absent', backend: 'present' }, customFrontendPort: 3034, backendPort: 18080 });
+  const ids = item => visiblePortRoles(item).map(role => role.id);
+  assert.deepEqual(ids(item), ['backend']);
+  assert.deepEqual(ids({ portRolesPresent: { frontend: true, backend: false } }), ['frontend']);
+  assert.deepEqual(ids({ rolePresence: { frontend: 'unknown', backend: 'unknown' } }), ['frontend', 'backend']);
+  assert.deepEqual(ids({}), ['frontend', 'backend']);
+  assert.deepEqual(portDraftUpdates(item, { frontend: 'NOT A PORT', backend: '18085', customFrontendPort: 3035, rolePresence: {} }), { customBackendPort: 18085 });
+  assert.deepEqual(portDraftUpdates(item, { frontend: '3035' }), {});
+  assert.equal(resolvePortConflictTarget(item, { port: 3034 }).overridable, false);
+});
+
+test('file-backed conflict retry and preview honor actual bindings and keep fixed services fixed', () => {
+  const local = service('ledger', { rolePresence: { frontend: 'absent', backend: 'present' }, localOverrideSupport: { backend: 'file-writeback' }, backendPort: 18080 });
+  const docker = service('compose', { launchMode: 'docker', composePortSupport: { frontend: 'file', backend: 'none' },
+    rolePresence: { frontend: 'present', backend: 'absent' }, frontendServiceName: 'web', frontendPort: 8080, hostPorts: [8080, 6379],
+    parsedServices: [{ name: 'web', role: 'frontend', ports: [{ host: 8080 }] }, { name: 'redis', role: 'middleware', ports: [{ host: 6379 }] }] });
+  for (const [item, port, role] of [[local, 18080, 'backend'], [docker, 8080, 'frontend']]) {
+    const target = resolvePortConflictTarget(item, { port });
+    assert.equal(target.role, role);
+    assert.equal(target.overridable, true);
+    assert.equal(suggestPortRetry(target, portRetryOccupiedSet([], [], { [port + 1]: { occupied: true } }, port, item)), port + 2);
+    assert.equal(getEffectiveBindings(previewPortDraft(item, { [role]: port + 2 })).find(b => b.role === role).port, port + 2);
+    assert.equal(getEffectiveBindings(item).find(b => b.role === role).port, port);
+  }
+  const fixed = resolvePortConflictTarget(docker, { port: 6379, role: 'frontend' });
+  assert.equal(fixed.overridable, false);
+  assert.equal(suggestPortRetry(fixed, new Set()), null);
+});
+
+test('both detail views suppress a backend badge when the actual entry already uses that port', () => {
+  const item = service('ledger', { frontendPort: null, backendPort: 18080, rolePresence: { frontend: 'absent', backend: 'present' } });
+  assert.equal(showBackendPortBadge(item, endpointPort('http://localhost:18080/health')), false);
+  assert.equal(showBackendPortBadge(item, endpointPort('https://example.org')), false);
+  const fullStack = service('web', { backendPort: 18080 });
+  assert.equal(showBackendPortBadge(fullStack, endpointPort('http://localhost:18080/health')), false);
+  assert.equal(showBackendPortBadge(fullStack, endpointPort('http://[::1]:5173/path')), true);
+  assert.equal(endpointPort('https://localhost'), 443);
+  assert.equal(endpointPort('not an endpoint'), null);
 });

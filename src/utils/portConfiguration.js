@@ -1,11 +1,68 @@
 import {
-  collectOccupiedPorts, detectConfiguredPortConflicts, extractConflictPort, findProjectIdentity, getEffectiveBindings, suggestAvailablePort
+  collectOccupiedPorts, detectConfiguredPortConflicts, extractConflictPort, findProjectIdentity, getEffectiveBindings, isRoleOverridable, suggestAvailablePort
 } from '../../shared/portConflictPlanner.js';
 
 export const portRoles = [
-  { id: 'frontend', label: '前端端口', custom: 'customFrontendPort', detected: 'detectedFrontendPort', port: 'frontendPort' },
-  { id: 'backend', label: '后端端口', custom: 'customBackendPort', detected: 'detectedBackendPort', port: 'backendPort' }
+  { id: 'frontend', label: '前端端口', custom: 'customFrontendPort', origin: 'originFrontendPort', detected: 'detectedFrontendPort', port: 'frontendPort' },
+  { id: 'backend', label: '后端端口', custom: 'customBackendPort', origin: 'originBackendPort', detected: 'detectedBackendPort', port: 'backendPort' }
 ];
+export function visiblePortRoles(item) {
+  return portRoles.filter(({ id }) => item?.rolePresence?.[id] !== 'absent' && item?.portRolesPresent?.[id] !== false);
+}
+
+function withVisibleRoles(item) {
+  const absent = portRoles.filter(({ id }) => item.portRolesPresent?.[id] === false && item.rolePresence?.[id] !== 'absent');
+  return absent.length ? { ...item, rolePresence: { ...item.rolePresence, ...Object.fromEntries(absent.map(({ id }) => [id, 'absent'])) } } : item;
+}
+
+export function portLaunchMode(project) {
+  return project.launchMode || project.mode ||
+    (['local', 'hybrid', 'docker', 'docker-watch'].includes(project.processMode) ? project.processMode : null) ||
+    (project.composePath || project.hasCompose || (project.hostPorts?.length && !project.devCommand && !project.activeRoles) ? 'docker' : 'local');
+}
+
+export function portRoleCanOverride(project, role, mode = portLaunchMode(project)) {
+  if (!visiblePortRoles(project).some(({ id }) => id === role)) return false;
+  if (mode === 'docker' || mode === 'docker-watch') return isRoleOverridable(project.composePortSupport?.[role]);
+  const support = project.localOverrideSupport?.[role];
+  return support === undefined || isRoleOverridable(support);
+}
+
+export function portConfigUpdates(updates) {
+  return portRoles.some(({ custom }) => Object.hasOwn(updates, custom)) ||
+    ['clearStaleOverrides', 'portSyncResolution', 'portRetryContext'].some(key => Object.hasOwn(updates, key));
+}
+
+export function portSaveError(result, fallback = '端口配置保存失败') {
+  const error = result?.error || fallback;
+  const files = result?.rollbackFailedFiles;
+  return files?.length ? `${error}。以下文件回滚失败，请检查：${files.join('、')}` : error;
+}
+
+export function portSaveFeedback(result, updates) {
+  const parts = [];
+  if (result?.syncedFiles?.length) parts.push(`已同步端口：${result.syncedFiles.join('、')}`);
+  if (result?.proxySyncedFiles?.length) parts.push(`已同步代理：${result.proxySyncedFiles.join('、')}`);
+  if (!parts.length) parts.push(updates.clearStaleOverrides ? '已清理无效端口覆盖' : '端口配置已保存');
+  if (result?.proxySkippedReason) parts.push(`代理提示：${result.proxySkippedReason}`);
+  return parts.join('；');
+}
+
+export function endpointPort(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' || url.protocol === 'https:') return Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
+  } catch {}
+  return null;
+}
+
+export function showBackendPortBadge(item, mainEntryPort) {
+  const backend = parsePortDraft(item.backendPort);
+  return Boolean(backend && mainEntryPort && backend !== mainEntryPort &&
+    visiblePortRoles(item).length === portRoles.length &&
+    (parsePortDraft(item.frontendPort) || item.rolePresence?.frontend === 'present'));
+}
+
 export const invalidPortMessage = '端口号必须为 1–65535 的整数';
 
 export function parsePortDraft(value) {
@@ -17,45 +74,47 @@ export function parsePortDraft(value) {
 
 export function resolvePortConflictTarget(project, conflict, error) {
   const conflictPort = parsePortDraft(conflict?.port) || extractConflictPort(error);
-  const mode = project.launchMode || project.mode ||
-    (['local', 'hybrid', 'docker', 'docker-watch'].includes(project.processMode) ? project.processMode : null) ||
-    (project.composePath || project.hasCompose || (project.hostPorts?.length && !project.devCommand && !project.activeRoles) ? 'docker' : 'local');
+  const mode = portLaunchMode(project);
   const docker = mode === 'docker' || mode === 'docker-watch';
-  const isAppRole = role => portRoles.some(({ id }) => id === role);
+  const visible = visiblePortRoles(project);
+  const isAppRole = role => visible.some(({ id }) => id === role);
+  const bindings = getEffectiveBindings({ ...withVisibleRoles(project), launchMode: mode });
+  const canEdit = binding => binding.overridable && portRoleCanOverride(project, binding.role, mode);
 
   if (conflictPort) {
-    const matches = getEffectiveBindings({ ...project, launchMode: mode }).filter(({ port }) => port === conflictPort);
+    const matches = bindings.filter(({ port }) => port === conflictPort);
     const other = matches.find(({ role }) => !isAppRole(role));
     if (other || !matches.length) {
       return { role: null, source: other?.source ?? conflict?.source, conflictPort, currentPort: null, ambiguous: false, docker, overridable: false };
     }
-    const editable = matches.filter(({ overridable }) => overridable);
+    const editable = matches.filter(canEdit);
     const explicit = matches.find(({ role }) => role === conflict?.role);
     const target = explicit || editable[0] || matches[0];
     return {
       role: target.role, source: target.source, conflictPort, currentPort: target.port, docker,
       ambiguous: !explicit && new Set(editable.map(({ role }) => role)).size > 1,
-      overridable: Boolean(target.overridable)
+      overridable: canEdit(target)
     };
   }
 
-  const configured = portRoles.filter(({ port }) => parsePortDraft(project[port]));
-  const explicit = portRoles.find(({ id }) => id === conflict?.role);
-  const target = explicit || (configured.length === 1 ? configured[0] : portRoles[0]);
+  const configured = visible.filter(({ id }) => bindings.some(b => b.role === id));
+  const explicit = visible.find(({ id }) => id === conflict?.role);
+  const target = explicit || configured.find(({ id }) => bindings.some(b => b.role === id && canEdit(b))) || configured[0] || visible[0];
+  const binding = bindings.find(b => b.role === target?.id);
   return {
-    role: target.id,
+    role: target?.id ?? null,
     conflictPort,
-    currentPort: parsePortDraft(project[target.port]) || null,
-    ambiguous: !explicit && configured.length === 2,
+    currentPort: binding?.port ?? null,
+    ambiguous: !explicit && configured.length > 1,
     docker,
-    overridable: docker ? project.composePortSupport?.[target.id] === 'env'
-      : project.localOverrideSupport?.[target.id] !== 'unsupported'
+    overridable: Boolean(binding && canEdit(binding))
   };
 }
 
-export function portRetryOccupiedSet(projects, portfolioItems, conflicts, conflictPort) {
-  const occupied = new Set(collectOccupiedPorts(projects, portfolioItems).keys());
+export function portRetryOccupiedSet(projects = [], portfolioItems = [], conflicts, conflictPort, attemptedProject) {
+  const occupied = new Set(collectOccupiedPorts(projects.map(withVisibleRoles), portfolioItems.map(withVisibleRoles)).keys());
   if (conflictPort) occupied.add(conflictPort);
+  if (attemptedProject) for (const { port } of getEffectiveBindings(withVisibleRoles(attemptedProject))) occupied.add(port);
   for (const [key, conflict] of Object.entries(conflicts || {})) {
     const port = parsePortDraft(key);
     if (port && conflict?.occupied) occupied.add(port);
@@ -64,13 +123,14 @@ export function portRetryOccupiedSet(projects, portfolioItems, conflicts, confli
 }
 
 export function suggestPortRetry(target, occupied, after) {
+  if (!target || target.overridable === false) return null;
   const unavailable = target.currentPort && !occupied.has(target.currentPort) ? new Set(occupied).add(target.currentPort) : occupied;
   return suggestAvailablePort((after || target.conflictPort || target.currentPort || 3000) + 1, unavailable);
 }
 
 export function portDraftUpdates(item, draft) {
   const updates = {};
-  for (const role of portRoles) {
+  for (const role of visiblePortRoles(item)) {
     if (!Object.hasOwn(draft, role.id)) continue;
     const port = parsePortDraft(draft[role.id]);
     if (port === undefined) throw new Error(invalidPortMessage);
@@ -82,23 +142,42 @@ export function portDraftUpdates(item, draft) {
   return updates;
 }
 
-export function previewPortDraft(item, draft) {
+export function previewPortDraft(project, draft) {
+  const item = withVisibleRoles(project);
   const preview = { ...item };
   // hostPorts is a snapshot of the old projection. Keep only supplemental
   // bindings that cannot be recomputed from the role and Compose metadata.
   const described = new Set(getEffectiveBindings({ ...item, hostPorts: [] }).map(({ port }) => port));
   preview.hostPorts = (item.hostPorts || []).filter((port) => !described.has(port));
-  for (const role of portRoles) {
+  const mode = portLaunchMode(item);
+  const docker = mode === 'docker' || mode === 'docker-watch';
+  for (const role of visiblePortRoles(item)) {
     if (!Object.hasOwn(draft, role.id)) continue;
     const port = parsePortDraft(draft[role.id]);
-    if (port === undefined) continue;
+    if (port === undefined || !portRoleCanOverride(item, role.id, mode)) continue;
+    if (docker && item.composePortSupport?.[role.id] === 'file') {
+      const binding = getEffectiveBindings({ ...item, launchMode: mode }).find(b => b.role === role.id && b.overridable);
+      if (!binding) continue;
+      const next = port ?? item[role.origin] ?? item[role.detected] ?? binding.port;
+      preview.parsedServices = preview.parsedServices?.map(service => {
+        if (service.name !== binding.source) return service;
+        const runtime = item.composeRuntimeOverrides?.[role.id] && parsePortDraft(item[role.custom]);
+        const index = service.ports.findIndex(mapping => !mapping.isDynamic && (parsePortDraft(mapping.host) || (runtime && mapping.envVar)));
+        return { ...service, ports: service.ports.map((mapping, i) => i === index ? { ...mapping, host: next } : mapping) };
+      });
+      preview[role.detected] = next;
+      preview[role.port] = next;
+      preview.composeRuntimeOverrides = { ...preview.composeRuntimeOverrides, [role.id]: false };
+    } else if (!docker && item.localOverrideSupport?.[role.id] === 'file-writeback' && !Array.isArray(preview.localBindings)) {
+      preview.localBindings = getEffectiveBindings({ ...item, launchMode: 'local' });
+    }
     preview[role.custom] = port;
-    if (port === null && item[role.custom] != null) preview[role.port] = item[role.detected] ?? null;
+    if (port === null && item[role.custom] != null) preview[role.port] = item[role.origin] ?? item[role.detected] ?? null;
 
     // Keep explicit command bindings for unedited roles and fixed bindings.
     if (!Array.isArray(preview.localBindings) || port === (item[role.custom] ?? null)) continue;
     if (preview.localBindings.some(binding => binding.role === role.id)) {
-      const nextPort = port ?? parsePortDraft(item[role.detected]);
+      const nextPort = port ?? parsePortDraft(item[role.origin] ?? item[role.detected]);
       preview.localBindings = preview.localBindings.flatMap(binding => {
         if (binding.role !== role.id || !binding.overridable) return [binding];
         return nextPort ? [{ ...binding, port: nextPort }] : [];

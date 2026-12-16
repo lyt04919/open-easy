@@ -26,7 +26,7 @@
       <strong class="block text-sm">{{ portTarget.overridable ? '更换端口并重试' : '处理端口冲突' }}</strong>
       <div class="flex flex-wrap items-center gap-2">
         <select v-if="initialTarget.ambiguous" v-model="selectedRole" aria-label="修改的端口角色" :disabled="busy" class="port-field">
-          <option v-for="role in portRoles" :key="role.id" :value="role.id">{{ role.label }}</option>
+          <option v-for="role in roleChoices" :key="role.id" :value="role.id">{{ role.label }}</option>
         </select>
         <span v-else-if="portRole">{{ portRole.label }}</span>
         <span v-else-if="portTarget.source">{{ portTarget.source }}</span>
@@ -49,6 +49,13 @@
         <p v-else>当前本地启动命令不支持自动覆盖此端口，请检查启动命令与端口配置。</p>
         <button type="button" class="secondary-action" @click="emit('action', 'port-settings')">打开端口设置</button>
       </template>
+      <div v-if="job.portSaveFailure" role="alert" class="space-y-1 break-words text-rose-700 dark:text-rose-400">
+        <p>{{ portSaveError(job.portSaveFailure) }}</p>
+        <p v-if="job.portSaveFailure.code === 'WRITEBACK_DRIFT' && job.portSaveFailure.drift" class="font-mono">
+          {{ job.portSaveFailure.drift.file }} · 原端口 {{ job.portSaveFailure.drift.originPort ?? '未知' }} · 当前 {{ job.portSaveFailure.drift.currentFilePort ?? '无法读取' }}
+        </p>
+        <button v-if="job.portSaveFailure.code === 'WRITEBACK_DRIFT' || job.portSaveFailure.code === 'PORT_RETRY_CONTEXT_MISMATCH'" type="button" class="secondary-action" @click="emit('action', 'port-settings')">检查端口设置</button>
+      </div>
     </form>
     <div v-if="kind === 'config' && (job.project.hasCompose || job.project.composePath)" class="mt-3">
       <button class="primary-action" :disabled="busy" @click="emit('action', 'switch-docker')">切回成品模式 (Docker) 并启动</button>
@@ -82,7 +89,7 @@
 
 <script setup>
 import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue';
-import { invalidPortMessage, parsePortDraft, portRetryOccupiedSet, portRoles, resolvePortConflictTarget, suggestPortRetry } from '../utils/portConfiguration.js';
+import { invalidPortMessage, parsePortDraft, portLaunchMode, portRetryOccupiedSet, portRoles, portSaveError, resolvePortConflictTarget, suggestPortRetry, visiblePortRoles } from '../utils/portConfiguration.js';
 
 const LogsDrawer = defineAsyncComponent(() => import('./detail/LogsDrawer.vue'));
 const props = defineProps(['jobs', 'selected', 'owner', 'projects', 'portfolioItems', 'conflicts', 'busy']);
@@ -92,20 +99,20 @@ const kind = computed(() => job.value?.problem?.kind);
 const selectedRole = ref('');
 const portDraft = ref('');
 const automaticDraft = ref(true);
-const initialTarget = computed(() => {
-  if (kind.value !== 'port') return null;
-  const { project, options, conflict, error } = job.value;
-  return resolvePortConflictTarget({ ...project, launchMode: options?.launchMode || project.launchMode }, conflict, error);
-});
+const attemptedProject = computed(() => job.value && ({ ...job.value.project, launchMode: job.value.options?.launchMode || job.value.project.launchMode }));
+const initialTarget = computed(() => kind.value === 'port' ? resolvePortConflictTarget(attemptedProject.value, job.value.conflict, job.value.error) : null);
+const roleTarget = role => resolvePortConflictTarget(attemptedProject.value, { ...job.value.conflict, role }, job.value.error);
+const roleChoices = computed(() => kind.value === 'port' ? visiblePortRoles(attemptedProject.value).filter(({ id }) => {
+  const target = roleTarget(id);
+  return target.role === id && target.overridable;
+}) : []);
 const portTarget = computed(() => {
   const initial = initialTarget.value;
   if (!initial?.ambiguous || !selectedRole.value || selectedRole.value === initial.role) return initial;
-  const { project, options, error } = job.value;
-  return resolvePortConflictTarget({ ...project, launchMode: options?.launchMode || project.launchMode },
-    { ...job.value.conflict, role: selectedRole.value }, error);
+  return roleTarget(selectedRole.value);
 });
 const portRole = computed(() => portRoles.find(({ id }) => id === portTarget.value?.role));
-const occupied = computed(() => portRetryOccupiedSet(props.projects, props.portfolioItems, props.conflicts, initialTarget.value?.conflictPort));
+const occupied = computed(() => portRetryOccupiedSet(props.projects, props.portfolioItems, props.conflicts, initialTarget.value?.conflictPort, attemptedProject.value));
 const newPort = computed(() => parsePortDraft(portDraft.value));
 const portError = computed(() => !newPort.value ? invalidPortMessage
   : occupied.value.has(newPort.value) || newPort.value === portTarget.value?.currentPort ? '此端口已被占用或已配置，请使用其他端口' : '');
@@ -116,8 +123,12 @@ function recommendPort(after) {
 }
 
 function retryWithPort() {
-  if (props.busy || portError.value || !portTarget.value?.overridable) return;
-  emit('action', 'switch-port', { role: portTarget.value.role, port: newPort.value });
+  const target = portTarget.value;
+  if (props.busy || portError.value || !target?.overridable || !target.currentPort) return;
+  emit('action', 'switch-port', {
+    role: target.role, port: newPort.value,
+    portRetryContext: { targetMode: portLaunchMode(attemptedProject.value), role: target.role, expectedPort: target.currentPort }
+  });
 }
 
 watch([job, initialTarget], () => {

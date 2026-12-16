@@ -122,6 +122,13 @@
                   <span>打开网页</span>
                 </button>
                 <button
+                  v-if="showBackendPortBadge(item, mainEntryPort)"
+                  type="button"
+                  @click="copyUrl(`http://localhost:${item.backendPort}`, '后端地址')"
+                  title="复制后端地址"
+                  class="oil-btn rounded-md bg-zinc-200/70 px-1.5 py-1 text-[11px] font-mono text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-700/70 dark:text-zinc-200 cursor-pointer"
+                >后端 :{{ item.backendPort }}</button>
+                <button
                   @click="$emit('stop-item', item)"
                   :disabled="isStopping"
                   class="oil-btn px-3 py-1.5 bg-zinc-100 hover:bg-rose-50 text-zinc-700 hover:text-rose-600 dark:bg-zinc-800 dark:hover:bg-rose-950/50 dark:text-zinc-200 font-medium rounded-xl text-xs flex items-center gap-1 cursor-pointer"
@@ -651,6 +658,7 @@
 <script setup>
 import LocalLaunchSettings from './LocalLaunchSettings.vue';
 import PortConfiguration from './PortConfiguration.vue';
+import { endpointPort, showBackendPortBadge } from '../utils/portConfiguration.js';
 import { ref, computed, watch, nextTick } from 'vue';
 import {
   X,
@@ -706,6 +714,7 @@ const emit = defineEmits([
   'notify'
 ]);
 
+const mainEntryPort = computed(() => endpointPort(props.item.frontendUrl));
 const portConfiguration = ref(null);
 watch([portConfiguration, () => props.focusPorts], ([section, focus]) => {
   if (focus) section?.$el.scrollIntoView({ block: 'start' });
@@ -1005,10 +1014,10 @@ function removeTag(tag) {
   emit('update-item', { id: props.item.id, updates: { tags: cur } });
 }
 
-function copyUrl(url) {
+function copyUrl(url, label = 'GitHub 链接') {
   if (!url) return;
   navigator.clipboard?.writeText(url).then(() => {
-    emit('notify', { icon: '📋', msg: '已复制 GitHub 链接' });
+    emit('notify', { icon: '📋', msg: `已复制 ${label}` });
   }).catch(() => {});
 }
 

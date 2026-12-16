@@ -32,6 +32,7 @@ import {
   startMiddlewareServices,
   stopMiddlewareServices,
   composePublishesEndpoint,
+  composeRunningPublications,
   getProjectGitInfo,
   dumpDatabase,
   restoreDatabase
@@ -56,9 +57,10 @@ import { extractMacAppIcon } from './services/macAppIcon.js';
 
 import { waitForReady, pingRoute, probeLocalReadiness } from './services/healthChecker.js';
 import { store, ICON_SCHEME, resolveIconFile, projectPortUrl } from './services/store.js';
-import { composeOptions, inspectProjectCompose, inspectProjectPorts, trustedPortUpdates } from './services/projectPorts.js';
+import { composeOptions, inspectProjectCompose, inspectProjectPorts, trustedPortUpdates, updateProjectPortConfig } from './services/projectPorts.js';
 import { extractConflictPort, findProjectIdentity } from '../shared/portConflictPlanner.js';
 import { isContainerRunning, isAllowedExternalUrl, resolveDirectoryPath } from './services/securityUtils.js';
+import { createBrowserLaunchGate } from './services/browserLaunchGate.js';
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -87,42 +89,86 @@ function portsDiffer(a, b) {
   return Boolean(a && b && (a.frontendPort !== b.frontendPort || a.backendPort !== b.backendPort));
 }
 
-function rememberComposePorts(project, serviceName) {
-  const { composePlan: plan, projection } = inspectProjectPorts(project);
-  if (!serviceName) {
-    composeLaunchPorts.set(plan.composePath, plan.effectivePorts);
-    return;
-  }
-  // A service-scoped recreate does not apply pending port changes to other services.
-  const previous = composeLaunchPorts.get(plan.composePath);
-  const snapshot = {};
-  for (const role of ['frontend', 'backend']) {
-    const field = `${role}Port`;
-    snapshot[field] = projection[`${role}ServiceName`] === serviceName || plan.portSupport[role] !== 'env'
-      ? plan.effectivePorts[field] : previous?.[field];
-  }
-  composeLaunchPorts.set(plan.composePath, snapshot);
+function composeSnapshotKey({ composePath, overrideFile }) {
+  return `${composePath}::${overrideFile || ''}`;
 }
 
-function restartComposeOptions(project) {
-  const { composePlan } = inspectProjectPorts(project);
-  const snapshot = composeLaunchPorts.get(composePlan.composePath);
-  return { overrideFile: composePlan.overrideFile, extraEnv: composePlan.env,
-    forceRecreate: Object.values(composePlan.portSupport || {}).includes('env') &&
-      (!snapshot || portsDiffer(snapshot, composePlan.effectivePorts)) };
+function freezePlan(plan) {
+  const freeze = value => {
+    if (value && typeof value === 'object') {
+      for (const child of Object.values(value)) freeze(child);
+      Object.freeze(value);
+    }
+    return value;
+  };
+  return freeze(structuredClone(plan));
+}
+
+function composePlanSnapshot(project) {
+  return freezePlan(inspectProjectPorts({ ...project, launchMode: 'docker' }).composePlan);
+}
+
+function rememberComposePorts(projectOrPlan, serviceName, publications) {
+  const plan = projectOrPlan.services && projectOrPlan.effectivePorts ? projectOrPlan : composePlanSnapshot(projectOrPlan);
+  const key = composeSnapshotKey(plan);
+  const selected = serviceName ? { [serviceName]: plan.services[serviceName] } : plan.services;
+  const previous = serviceName ? composeLaunchPorts.get(key)?.services : {};
+  const services = Object.assign(Object.create(null), previous);
+  for (const [name, wanted] of Object.entries(selected)) {
+    if (!wanted) continue;
+    // If ps is unavailable, use the pre-operation plan; if it reports a
+    // running instance, use its actual publications (even an empty list).
+    services[name] = publications ? publications[name] : wanted;
+  }
+  const roles = Object.fromEntries(Object.entries(plan.roleServices).map(([role, name]) => [role, services[name]?.[0]?.host ?? null]));
+  composeLaunchPorts.set(key, freezePlan({ composePath: plan.composePath, overrideFile: plan.overrideFile, services, roles, capturedAt: Date.now() }));
+}
+
+function composePortsNeedRestart(plan, snapshot, serviceName) {
+  if (!Object.values(plan.portSupport || {}).some(support => ['env', 'file'].includes(support))) return false;
+  // Compose may report both wildcard address families for a single default
+  // publication. Compare explicit host IPs exactly; require IPv4 for default.
+  const matches = (actual, wanted) => {
+    const published = wanted.filter(p => p.host != null);
+    const identity = (a, b) => a.host === b.host && a.container === b.container && (a.protocol || 'tcp') === (b.protocol || 'tcp');
+    const wildcard = ip => !ip || ip === '0.0.0.0';
+    const host = ip => (ip || '').replace(/^\[|\]$/g, '');
+    return published.every(p => actual.some(a => identity(a, p) && (p.hostIp ? host(a.hostIp) === host(p.hostIp) : wildcard(a.hostIp)))) &&
+      actual.filter(a => a.host != null).every(a => wanted.some(p => (p.isDynamic ? identity(a, { ...p, host: a.host }) : identity(a, p)) &&
+        (p.hostIp ? host(a.hostIp) === host(p.hostIp) : wildcard(a.hostIp) || host(a.hostIp) === '::')));
+  };
+  return Object.entries(plan.services).some(([name, wanted]) => (!serviceName || name === serviceName) &&
+    (!snapshot?.services[name] || !matches(snapshot.services[name], wanted)));
+}
+
+function restartComposeOptions(project, launchPlanSnap = composePlanSnapshot(project), serviceName) {
+  const snapshot = composeLaunchPorts.get(composeSnapshotKey(launchPlanSnap));
+  return { overrideFile: launchPlanSnap.overrideFile, extraEnv: launchPlanSnap.env,
+    forceRecreate: composePortsNeedRestart(launchPlanSnap, snapshot, serviceName) };
 }
 
 function runtimePortFields(dev, runtime, ports) {
   const wanted = ports.composePlan.effectivePorts;
-  const dockerSnapshot = runtime.status === 'running' ? composeLaunchPorts.get(ports.composePlan.composePath) : null;
+  const dockerSnapshot = composeLaunchPorts.get(composeSnapshotKey(ports.composePlan));
   return {
     observedPort: dev.observedPort ?? null,
     observedUrl: dev.observedUrl || '',
     needsRestartForPorts: dev.running
-      ? (portsDiffer(dev.launchPorts, dev.watch ? wanted : ports.localPlan.launchPorts) ||
-        portsDiffer(dev.configuredPorts, dev.watch ? wanted : ports.localPlan.configuredPorts))
-      : portsDiffer(dockerSnapshot, wanted)
+      ? dev.watch ? composePortsNeedRestart(ports.composePlan, dockerSnapshot) || portsDiffer(dev.launchPorts, wanted) :
+        portsDiffer(dev.launchPorts, ports.localPlan.launchPorts) || portsDiffer(dev.configuredPorts, ports.localPlan.configuredPorts)
+      : ['docker', 'docker-watch'].includes(ports.context.mode) && runtime.status === 'running' && composePortsNeedRestart(ports.composePlan, dockerSnapshot)
   };
+}
+
+async function captureComposePorts(plan, serviceName) {
+  const publications = await composeRunningPublications(plan.composePath, plan.overrideFile, plan.env).catch(() => null);
+  rememberComposePorts(plan, serviceName, publications);
+}
+
+async function recoverComposePorts(plan) {
+  if (composeLaunchPorts.has(composeSnapshotKey(plan))) return;
+  const publications = await composeRunningPublications(plan.composePath, plan.overrideFile, plan.env).catch(() => null);
+  if (publications && !composeLaunchPorts.has(composeSnapshotKey(plan))) rememberComposePorts(plan, undefined, publications);
 }
 
 function getProjectDir(p) {
@@ -139,7 +185,6 @@ async function stopComposeIfRunning(composePath, overrideFile = '', extraEnv) {
   }
   try {
     await stopProject(composePath, { overrideFile, extraEnv });
-  composeLaunchPorts.delete(composePath);
   } catch (err) {
     if (overrideFile) {
       await stopProject(composePath, { overrideFile: '' });
@@ -147,6 +192,7 @@ async function stopComposeIfRunning(composePath, overrideFile = '', extraEnv) {
       throw err;
     }
   }
+  for (const key of composeLaunchPorts.keys()) if (key.startsWith(`${composePath}::`)) composeLaunchPorts.delete(key);
   return { stopped: true };
 }
 
@@ -291,6 +337,13 @@ let startFromTray;
 let stopFromTray;
 const launching = new Map();
 const canceledStarts = new Set();
+const browserLaunchGate = createBrowserLaunchGate({
+  probe: url => probeLocalReadiness(url, 1000),
+  ownsListener: async (id, { port, host }) => devProcessManager.ownsListener(id, (await checkPortConflict(port, host)).pids),
+  publishes: (plan, target) => composePublishesEndpoint(plan.composePath, plan.overrideFile, { ...target, serviceName: plan.entryService }, plan.env),
+  open: url => shell.openExternal(url),
+  canOpen: () => !isQuitting && store.getSettings().autoLaunchBrowser !== false
+});
 
 function checkStart(id) {
   if (isQuitting || canceledStarts.has(id)) throw new Error('启动已停止');
@@ -298,6 +351,7 @@ function checkStart(id) {
 
 function runLaunch(id, launch) {
   if (launching.has(id)) return launching.get(id);
+  browserLaunchGate.cancel(id);
   const task = Promise.resolve().then(launch).then(result => {
     if (isQuitting || canceledStarts.has(id)) return { success: false, canceled: true };
     if (result?.success) {
@@ -322,7 +376,12 @@ function stopWorkspace() {
   const standalone = store.getPortfolioItems()
     .filter((item) => !linked.has(item.linkedProjectId) && item.kind === 'service')
     .map((item) => ({ ...item, id: `portfolio:${item.id}` }));
-  return sleepAllProjects([...standalone, ...projects], devProcessManager);
+  const targets = [...standalone, ...projects];
+  for (const { id } of targets) {
+    browserLaunchGate.cancel(id);
+    if (launching.has(id)) canceledStarts.add(id);
+  }
+  return sleepAllProjects(targets, devProcessManager);
 }
 
 async function updateTrayMenu() {
@@ -372,9 +431,12 @@ async function updateTrayMenu() {
               try {
                 if (isRunning && launchMode === 'docker') {
                   await runLaunch(p.id, async () => {
+                    const launchPlanSnap = composePlanSnapshot(p);
                     await ensureOrbRunning(store.getSettings().autoHealOrbStack);
-                    await restartProject(p.composePath, restartComposeOptions(p));
-                    rememberComposePorts(p);
+                    await recoverComposePorts(launchPlanSnap);
+                    const options = restartComposeOptions(p, launchPlanSnap);
+                    await restartProject(p.composePath, options);
+                    if (options.forceRecreate || Object.keys(options.extraEnv).length) await captureComposePorts(launchPlanSnap);
                     return { success: true, mode: launchMode };
                   });
                 } else {
@@ -858,29 +920,36 @@ function setupIpc() {
     if (!entry.containers.length) hybridServices.delete(id);
   }
 
-  function recordReadiness(id, ready, url) {
-    if (!ready && url) pendingReady.set(id, { url, probing: false });
-    else pendingReady.delete(id);
+  function cancelBrowserLaunch(id) {
+    browserLaunchGate.cancel(id);
+    pendingReady.delete(id);
   }
 
-  function waitingForReady(id, status, url) {
+  function invalidateProjectBrowser(project) {
+    const canonical = dir => { try { return dir && fs.realpathSync(dir); } catch { return dir; } };
+    const root = canonical(getProjectDir(project));
+    const matches = other => (project.id && (other.id === project.id || other.linkedProjectId === project.id)) ||
+      (project.linkedProjectId && other.id === project.linkedProjectId) || (root && canonical(getProjectDir(other)) === root);
+    for (const other of store.getProjects().filter(matches)) cancelBrowserLaunch(other.id);
+    for (const item of store.getPortfolioItems().filter(matches)) cancelBrowserLaunch(`portfolio:${item.id}`);
+  }
+
+  function waitingForReady(id, status) {
     const pending = pendingReady.get(id);
     if (!pending) return false;
-    if (status === 'stopped') {
+    if (!browserLaunchGate.isCurrent(id, pending.launchToken)) {
       pendingReady.delete(id);
+      return false;
+    }
+    if (status === 'stopped') {
+      cancelBrowserLaunch(id);
       return false;
     }
     if (!pending.probing) {
       pending.probing = true;
-      pingRoute(url || pending.url).then((result) => {
-        if (result.ok && pendingReady.get(id) === pending) {
-          pendingReady.delete(id);
-          const target = url || pending.url;
-          if (store.getSettings().autoLaunchBrowser !== false && isAllowedExternalUrl(target, 'web')) {
-            return shell.openExternal(target);
-          }
-        }
-      }).catch(() => {}).finally(() => { pending.probing = false; });
+      browserLaunchGate.openWhenReady(id, pending.launchToken, pending.url, pending.ready, pending.port).then(opened => {
+        if (opened && pendingReady.get(id) === pending) pendingReady.delete(id);
+      }).finally(() => { pending.probing = false; });
     }
     return true;
   }
@@ -902,7 +971,7 @@ function setupIpc() {
       )
     ]);
 
-    const projects = stored.map((p, idx) => {
+    const projects = await Promise.all(stored.map(async (p, idx) => {
       const projDir = getProjectDir(p);
       const projectType = p.projectType || (p.composePath ? 'compose' : (p.appPath ? 'app' : 'local'));
       const hasComposeFile = Boolean(p.composePath && fs.existsSync(p.composePath));
@@ -962,6 +1031,9 @@ function setupIpc() {
         : ((launchMode === 'docker' || launchMode === 'docker-watch') && runtime.status === 'running' ? 'running' : 'stopped');
 
       const ports = inspectProjectPorts({ ...p, devCommand, launchMode }, localInfo, hasComposeFile ? inspected : null);
+      if (['docker', 'docker-watch'].includes(launchMode) && runtime.status === 'running' && composePortsNeedRestart(ports.composePlan, null)) {
+        await recoverComposePorts(ports.composePlan);
+      }
       const databaseOnly = ['docker', 'docker-watch'].includes(launchMode) && isDatabaseOnly(inspected, p.frontendUrl);
       const effectiveUrl = projectType === 'app' || databaseOnly ? '' : ports.frontendUrl;
 
@@ -995,15 +1067,15 @@ function setupIpc() {
         databases: inspected.databases || [],
         containers: runtime.containers || [],
         status: effectiveStatus,
-        waitingForReady: devState.readiness === 'probing' || waitingForReady(p.id, effectiveStatus, effectiveUrl),
+        waitingForReady: devState.readiness === 'probing' || waitingForReady(p.id, effectiveStatus),
         readiness: devState.readiness,
         readinessError: devState.readinessError,
         healthStatus: runtime.healthStatus || '',
         gitBranch: git.branch,
         gitDirty: git.dirty
       };
-    });
-    return options?.includePortfolio ? { projects, portfolio: portfolioList(runtimeMap) } : projects;
+    }));
+    return options?.includePortfolio ? { projects, portfolio: await portfolioList(runtimeMap) } : projects;
   }));
 
   function sendStartProgress(id, stage, message) {
@@ -1091,7 +1163,7 @@ function setupIpc() {
     if (state.running && state.readiness === 'timed_out') throw launchError('READY_TIMEOUT', '等待服务就绪超时');
   }
 
-  async function waitForDevProcessReady({ id, cwd, command, composePath, fallbackUrl, config = {}, env, launchPorts, configuredPorts, watchOverride, onFailure }) {
+  async function waitForDevProcessReady({ id, cwd, command, composePath, fallbackUrl, config = {}, env, launchPorts, configuredPorts, watchOverride, onFailure, onToken, openReady }) {
     const configured = localEndpoint(config.healthCheckUrl || config.bindingUrl);
     const frontendEntry = config.frontendEntryPort ? localEndpoint(config.bindingUrl) : null;
     const background = config.processMode === 'background';
@@ -1113,6 +1185,7 @@ function setupIpc() {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('projects:refreshed');
       }
     });
+    onToken?.(token);
     const current = () => !isQuitting && devProcessManager.isCurrent(id, token) && !canceledStarts.has(id);
     const result = (ready) => ({ ready, detectedUrl, detectedPort, durationMs: performance.now() - started });
     const publish = (readiness) => {
@@ -1195,9 +1268,7 @@ function setupIpc() {
             }
             const url = config.frontendEntryPort || (fallbackUrl && !localEndpoint(fallbackUrl))
               ? fallbackUrl : detectedUrl || fallbackUrl;
-            if (handedOff && current() && store.getSettings().autoLaunchBrowser !== false && isAllowedExternalUrl(url, 'web')) {
-              shell.openExternal(url).catch(() => {});
-            }
+            if (handedOff && current()) void openReady?.(url, true, target.port);
             return result(true);
           }
         }
@@ -1241,7 +1312,7 @@ function setupIpc() {
   stopFromTray = stopLauncherProject;
   async function startLauncherProject(params) {
     return runLaunch(params.id, () => {
-      pendingReady.delete(params.id);
+      cancelBrowserLaunch(params.id);
       return launchProject(params);
     });
   }
@@ -1267,7 +1338,7 @@ function setupIpc() {
       let ready = false;
       let durationMs = 0;
       const savedUrl = project.frontendUrl || targetUrl;
-      let resolvedOpenUrl = browserEndpoint(savedUrl, ports.port, ports.frontendUrl);
+      let resolvedOpenUrl = project.frontendUrl ? ports.frontendUrl : browserEndpoint(targetUrl, ports.port, ports.frontendUrl);
       if (!docker && localPlan.envPortOverride && !ports.port && localEndpoint(resolvedOpenUrl)) resolvedOpenUrl = '';
       const localOpenUrl = ({ ready, detectedUrl }) => {
         if (!resolvedOpenUrl) return localPlan.envPortOverride && !ready ? '' : detectedUrl || '';
@@ -1278,6 +1349,19 @@ function setupIpc() {
           ? detectedUrl : resolvedOpenUrl;
       };
       if (docker && inspected && isDatabaseOnly(inspected, savedUrl)) resolvedOpenUrl = '';
+      const launchPlanSnap = docker ? freezePlan(composePlan) : null;
+      const entryService = composePlan.roleServices?.[composePlan.effectivePorts.frontendPort ? 'frontend' : 'backend'];
+      const deadline = Date.now() + Math.max(1000, Math.min(Number(project.readyTimeoutMs) || 60000, 600000));
+      let devToken;
+      const launchToken = settings.autoLaunchBrowser === false ? null : browserLaunchGate.begin(id, {
+        deadline, compose: docker ? { ...(launchPlanSnap || composePlan), entryService } : null,
+        isCurrent: () => !canceledStarts.has(id) && (devToken ? devProcessManager.isCurrent(id, devToken) && devProcessManager.getStatus(id).running : mode === 'docker')
+      });
+      const onToken = token => { devToken = token; };
+      const expectedEntry = localEndpoint(resolvedOpenUrl);
+      const expectedPort = observedPort => !docker && localConfig.envProbeUrls.length && !project.healthCheckUrl && observedPort
+        ? observedPort : ports.port ?? expectedEntry?.port ?? observedPort;
+      const openReady = (url, ready, observedPort) => launchToken && browserLaunchGate.openWhenReady(id, launchToken, url, ready, expectedPort(observedPort));
 
       if (storedProj?.projectType === 'app' || mode === 'app' || (storedProj?.appPath && !effectiveComposePath && !devCommand)) {
         const targetApp = (storedProj?.appPath || '').trim();
@@ -1314,7 +1398,7 @@ function setupIpc() {
           ...localPlan,
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
-          config: localConfig
+          config: localConfig, onToken, openReady
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
@@ -1349,7 +1433,7 @@ function setupIpc() {
           ...localPlan,
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
-          config: localConfig,
+          config: localConfig, onToken, openReady,
           onFailure: () => middlewareAttempt && stopOwnedMiddleware(id, middlewareAttempt)
         });
         ready = devRes.ready;
@@ -1358,7 +1442,8 @@ function setupIpc() {
       } else if (mode === 'docker-watch') {
         const current = devProcessManager.getStatus(id);
         if (current.running && current.watch) {
-          if (portsDiffer(current.configuredPorts, composePlan.effectivePorts)) throw launchError('PORT_RESTART_REQUIRED', '端口配置已变更，请重启项目后生效');
+          if (portsDiffer(current.configuredPorts, composePlan.effectivePorts) ||
+              composePortsNeedRestart(composePlan, composeLaunchPorts.get(composeSnapshotKey(composePlan)))) throw launchError('PORT_RESTART_REQUIRED', '端口配置已变更，请重启项目后生效');
           return { success: true, mode, ready: current.readiness === 'ready', detectedUrl: resolvedOpenUrl };
         }
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
@@ -1374,15 +1459,16 @@ function setupIpc() {
           cwd: projDir,
           command: cmdStr,
           env: composePlan.env,
-          launchPorts: composePlan.effectivePorts,
+          launchPorts: composePlan.effectivePorts, configuredPorts: composePlan.effectivePorts,
           config: { healthCheckUrl: project.healthCheckUrl, bindingUrl: ports.port ? projectPortUrl('', ports.port) : '' },
           composePath: effectiveComposePath,
           fallbackUrl: resolvedOpenUrl,
-          watchOverride: composeOverride
+          watchOverride: composeOverride, onToken, openReady
         });
         ready = devRes.ready;
         durationMs = devRes.durationMs;
         if (!resolvedOpenUrl && devRes.detectedUrl) resolvedOpenUrl = devRes.detectedUrl;
+        if (ready) await captureComposePorts(launchPlanSnap);
       } else {
         if (!effectiveComposePath || !fs.existsSync(effectiveComposePath)) {
           throw new Error('未找到 docker-compose.yml 配置文件');
@@ -1405,20 +1491,21 @@ function setupIpc() {
           sendStartProgress(id, 'compose_up', '正在启动 Compose 微服务容器...');
           await startProject(effectiveComposePath, { overrideFile: composeOverride, extraEnv: composePlan.env });
         }
-        composeLaunchPorts.set(effectiveComposePath, composePlan.effectivePorts);
+        await captureComposePorts(launchPlanSnap);
         const healthUrl = project.healthCheckUrl || (ports.port ? projectPortUrl(localEndpoint(resolvedOpenUrl)?.url || '', ports.port) : resolvedOpenUrl);
         if (healthUrl) sendStartProgress(id, 'health_probe', '正在探测服务端口就绪状态...');
-        const health = healthUrl ? await waitForReady(healthUrl, 25000) : { ready: true, durationMs: 0 };
+        const health = healthUrl ? await waitForReady(healthUrl, 25000) : { ready: false, durationMs: 0 };
         ready = health.ready;
         durationMs = health.durationMs;
       }
 
       checkStart(id);
-      if (ready && !isQuitting && settings.autoLaunchBrowser !== false && isAllowedExternalUrl(resolvedOpenUrl, 'web')) {
-        await shell.openExternal(resolvedOpenUrl);
+      const opened = await openReady(resolvedOpenUrl, ready, localEndpoint(resolvedOpenUrl)?.port);
+      // A health endpoint can pass before the entry's container publication is
+      // ready. Retry the same frozen endpoint, never the current list URL.
+      if (mode === 'docker' && ready && launchToken && !opened && localEndpoint(resolvedOpenUrl) && expectedPort() === localEndpoint(resolvedOpenUrl).port) {
+        pendingReady.set(id, { launchToken, url: resolvedOpenUrl, ready, port: expectedPort(), probing: false });
       }
-
-      if (!['local', 'hybrid', 'docker-watch'].includes(mode)) recordReadiness(id, ready, resolvedOpenUrl);
       sendStartProgress(id, 'done', ready ? '服务已就绪' : '服务已启动');
       updateTrayMenu();
 
@@ -1445,7 +1532,7 @@ function setupIpc() {
 
   async function stopLauncherProject({ id, composePath } = {}) {
     if (launching.has(id)) canceledStarts.add(id);
-    pendingReady.delete(id);
+    cancelBrowserLaunch(id);
     try {
       const storedProj = id ? store.getProjects().find((item) => item.id === id) : null;
       const effectiveComposePath = composePath || storedProj?.composePath || '';
@@ -1477,6 +1564,7 @@ function setupIpc() {
   ipcMain.handle('project:restart', trustedIpcHandler(async (_, { id, composePath } = {}) => {
     try {
       const project = composeConfigFor(composePath, id);
+      invalidateProjectBrowser(project);
       const effectiveComposePath = project.composePath;
       const { overrideFile, extraEnv } = composeOptions(project);
       const mode = project.launchMode || (effectiveComposePath ? 'docker' : 'local');
@@ -1488,8 +1576,11 @@ function setupIpc() {
         const runtimeMap = await getBatchProjectsRuntimeStatus([effectiveComposePath]);
         if (runtimeMap[effectiveComposePath]?.status === 'running') {
           return runLaunch(id, async () => {
-            await restartProject(effectiveComposePath, restartComposeOptions(project));
-            rememberComposePorts(project);
+            const launchPlanSnap = composePlanSnapshot(project);
+            await recoverComposePorts(launchPlanSnap);
+            const options = restartComposeOptions(project, launchPlanSnap);
+            await restartProject(effectiveComposePath, options);
+            if (options.forceRecreate || Object.keys(options.extraEnv).length) await captureComposePorts(launchPlanSnap);
             updateTrayMenu();
             return { success: true, mode };
           });
@@ -1512,11 +1603,13 @@ function setupIpc() {
       await ensureOrbRunning(store.getSettings().autoHealOrbStack);
       const project = composeConfigFor(composePath, id);
       if (overrideFile) project.composeOverride = overrideFile;
+      const launchPlanSnap = composePlanSnapshot(project);
+      cancelBrowserLaunch(id);
       await rebuildProjectStream(composePath, {
-        ...composeOptions(project),
+        overrideFile: launchPlanSnap.overrideFile, extraEnv: launchPlanSnap.env,
         onLog: (chunk) => pushProjectLogChunk(id || '', composePath, chunk)
       });
-      rememberComposePorts(project);
+      await captureComposePorts(launchPlanSnap);
       if (id) {
         store.updateProject(id, { lastBuiltAt: Date.now() });
       }
@@ -1542,8 +1635,10 @@ function setupIpc() {
   ipcMain.handle('project:resetVolumes', trustedIpcHandler(async (_, { composePath }) => {
     try {
       const project = composeConfigFor(composePath);
-      await resetProjectVolumes(composePath, composeOptions(project));
-      rememberComposePorts(project);
+      const launchPlanSnap = composePlanSnapshot(project);
+      cancelBrowserLaunch(project.id);
+      await resetProjectVolumes(composePath, { overrideFile: launchPlanSnap.overrideFile, extraEnv: launchPlanSnap.env });
+      await captureComposePorts(launchPlanSnap);
       return { success: true };
     } catch (err) {
       return { success: false, error: err.message };
@@ -1626,6 +1721,7 @@ function setupIpc() {
 
   ipcMain.handle('project:saveEnv', trustedIpcHandler(async (_, { composePath, content, fileName }) => {
     try {
+      invalidateProjectBrowser(composeConfigFor(composePath));
       return await saveProjectEnv(composePath, content, fileName);
     } catch (err) {
       return { success: false, error: err.message };
@@ -1795,8 +1891,13 @@ function setupIpc() {
 
   ipcMain.handle('project:updateConfig', trustedIpcHandler(async (_, { id, updates }) => {
     try {
-      const project = store.getProjects().find((p) => p.id === id);
-      return project ? store.updateProject(id, trustedPortUpdates(updates, project)) : null;
+      const result = await updateProjectPortConfig({
+        load: () => store.getProjects().find(p => p.id === id), updates,
+        save: (fields, token) => store.updateProject(id, fields, token), onPortChange: invalidateProjectBrowser
+      });
+      if (!result) return null;
+      const { value, projection, ...diagnostics } = result;
+      return result.success ? { ...value, ...projection, ...diagnostics } : diagnostics;
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -1944,6 +2045,8 @@ function setupIpc() {
 
   // Remove Project from Workspace
   ipcMain.handle('project:remove', trustedIpcHandler(async (_, id) => {
+    if (launching.has(id)) canceledStarts.add(id);
+    cancelBrowserLaunch(id);
     await devProcessManager.stop(id).catch(() => {});
     store.removeProject(id);
     updateTrayMenu();
@@ -1965,6 +2068,7 @@ function setupIpc() {
       const authority = standalone ? store.getProjects().find((p) => p.id === existing.linkedProjectId) || existing : existing;
       const update = (changes) => {
         const trusted = trustedPortUpdates(changes, authority);
+        invalidateProjectBrowser(authority);
         return standalone ? store.updatePortfolioItem(existing.id, trusted) : store.updateProject(id, trusted);
       };
       if (existing.appPath) {
@@ -2089,7 +2193,12 @@ function setupIpc() {
   // Microservice Individual Controls
   ipcMain.handle('service:start', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await startService(composePath, serviceName, store.getSettings().autoHealOrbStack, composeOptions(composeConfigFor(composePath)));
+      const project = composeConfigFor(composePath);
+      const launchPlanSnap = composePlanSnapshot(project);
+      invalidateProjectBrowser(project);
+      const res = await startService(composePath, serviceName, store.getSettings().autoHealOrbStack,
+        { overrideFile: launchPlanSnap.overrideFile, extraEnv: launchPlanSnap.env });
+      await captureComposePorts(launchPlanSnap, res.service);
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -2099,7 +2208,9 @@ function setupIpc() {
 
   ipcMain.handle('service:stop', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
-      const res = await stopService(composePath, serviceName, composeOptions(composeConfigFor(composePath)));
+      const project = composeConfigFor(composePath);
+      invalidateProjectBrowser(project);
+      const res = await stopService(composePath, serviceName, composeOptions(project));
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -2110,9 +2221,12 @@ function setupIpc() {
   ipcMain.handle('service:restart', trustedIpcHandler(async (_, { composePath, serviceName }) => {
     try {
       const project = composeConfigFor(composePath);
-      const options = restartComposeOptions(project);
+      const launchPlanSnap = composePlanSnapshot(project);
+      invalidateProjectBrowser(project);
+      await recoverComposePorts(launchPlanSnap);
+      const options = restartComposeOptions(project, launchPlanSnap, serviceName);
       const res = await restartService(composePath, serviceName, store.getSettings().autoHealOrbStack, options);
-      if (options.forceRecreate || Object.keys(options.extraEnv).length) rememberComposePorts(project, res.service);
+      if (options.forceRecreate || Object.keys(options.extraEnv).length) await captureComposePorts(launchPlanSnap, res.service);
       updateTrayMenu();
       return res;
     } catch (err) {
@@ -2406,10 +2520,10 @@ function setupIpc() {
     return portfolioList(await getBatchProjectsRuntimeStatus([...new Set(portfolioPaths())]));
   }));
 
-  function portfolioList(runtimeMap) {
+  async function portfolioList(runtimeMap) {
     const items = store.getPortfolioItems();
     const launcherById = new Map(store.getProjects().map((p) => [p.id, p]));
-    return items.map((item) => {
+    return Promise.all(items.map(async (item) => {
       const kind = item.kind || 'service';
       const linked = item.linkedProjectId ? launcherById.get(item.linkedProjectId) : null;
       const hasLinked = Boolean(linked);
@@ -2467,6 +2581,9 @@ function setupIpc() {
 
       const localInfo = dirExists ? detectLocalProject(effectiveDir) : {};
       const ports = inspectProjectPorts({ ...authority, projectDir: effectiveDir, composePath: effectiveCompose }, localInfo);
+      if (['docker', 'docker-watch'].includes(ports.context.mode) && runtime.status === 'running' && composePortsNeedRestart(ports.composePlan, null)) {
+        await recoverComposePorts(ports.composePlan);
+      }
       const frontendUrl = ports.frontendUrl;
 
       let pathMissing = false;
@@ -2493,7 +2610,7 @@ function setupIpc() {
         ...runtimePortFields(devState, runtime, ports),
         frontendUrl,
         status,
-        waitingForReady: devState.readiness === 'probing' || waitingForReady(devId, status, frontendUrl),
+        waitingForReady: devState.readiness === 'probing' || waitingForReady(devId, status),
         readiness: devState.readiness,
         readinessError: devState.readinessError,
         healthStatus: runtime.healthStatus || '',
@@ -2501,7 +2618,7 @@ function setupIpc() {
         linkedProjectName: linked?.name || '',
         linkedMissing: Boolean(item.linkedProjectId && !hasLinked)
       };
-    });
+    }));
   }
 
   ipcMain.handle('portfolio:add', trustedIpcHandler(async (_, item) => {
@@ -2527,10 +2644,16 @@ function setupIpc() {
 
   ipcMain.handle('portfolio:update', trustedIpcHandler(async (_, { id, updates } = {}) => {
     try {
-      const item = store.getPortfolioItems().find((p) => p.id === id);
-      const linked = store.getProjects().find((p) => p.id === item?.linkedProjectId);
-      const updated = item && store.updatePortfolioItem(id, trustedPortUpdates(updates, { ...item, ...linked, kind: item.kind || 'service' }));
-      return { success: Boolean(updated), item: updated };
+      const result = await updateProjectPortConfig({
+        load: () => {
+          const item = store.getPortfolioItems().find(p => p.id === id);
+          const linked = store.getProjects().find(p => p.id === item?.linkedProjectId);
+          return item && { ...item, ...linked, kind: item.kind || 'service' };
+        }, updates, save: (fields, token) => store.updatePortfolioItem(id, fields, token), onPortChange: invalidateProjectBrowser
+      });
+      if (!result) return { success: false, item: null };
+      const { value, projection, ...diagnostics } = result;
+      return result.success ? { ...diagnostics, item: { ...value, ...projection } } : diagnostics;
     } catch (err) {
       return { success: false, error: err.message };
     }
@@ -2539,6 +2662,7 @@ function setupIpc() {
   ipcMain.handle('portfolio:remove', trustedIpcHandler(async (_, id) => {
     try {
       if (launching.has('portfolio:' + id)) canceledStarts.add('portfolio:' + id);
+      cancelBrowserLaunch(`portfolio:${id}`);
       await devProcessManager.stop(`portfolio:${id}`).catch(() => {});
       store.removePortfolioItem(id);
       return { success: true };
@@ -2864,7 +2988,7 @@ function setupIpc() {
   }));
 
   async function launchStandalone(item) {
-    pendingReady.delete(`portfolio:${item.id}`);
+    cancelBrowserLaunch(`portfolio:${item.id}`);
     if ((item.kind || 'service') === 'app') {
       return await launchPortfolioAppByItem(item);
     }

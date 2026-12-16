@@ -6,7 +6,7 @@ import path from 'node:path';
 import { ConfigStore } from '../electron/services/store.js';
 import { searchProjects, mergeProjects, defaultAction, diagnose } from '../src/utils/launcher.js';
 import { useLaunchFeedback } from '../src/composables/useLaunchFeedback.js';
-import { parsePortDraft, portRoles, portRetryOccupiedSet, resolvePortConflictTarget } from '../src/utils/portConfiguration.js';
+import { parsePortDraft, portLaunchMode, portRoles, portRetryOccupiedSet, resolvePortConflictTarget } from '../src/utils/portConfiguration.js';
 
 test('rank exact, prefix, substring and fuzzy before personal preferences', () => {
   const names = ['Blog', 'Blog API', 'My Blog', 'Big long'];
@@ -127,12 +127,13 @@ function setupRecovery({ portfolio = false, project = {}, error = '端口 8080 �
   const updated = { ...p, customBackendPort: 8081, backendPort: 8081 };
   const save = (route, list) => async (payload) => {
     calls.push([route, payload]);
-    if (!await deps.saveResult()) return false;
+    const result = await deps.saveResult();
+    if (!result || result.success === false) return result;
     list.value = [updated];
-    return true;
+    return result;
   };
   const deps = { ...feedback, projects, portfolioItems, catalog: { value: [p] }, conflicts: { value: {} }, recoveringJobs: { value: new Set() },
-    parsePortDraft, portRoles, portRetryOccupiedSet, resolvePortConflictTarget,
+    parsePortDraft, portLaunchMode, portRoles, portRetryOccupiedSet, resolvePortConflictTarget,
     saveResult: async () => true,
     handleUpdateConfig: save('saveLauncher', projects), handleUpdatePortfolioItem: save('savePortfolio', portfolioItems),
     handleStartProject: (...args) => calls.push(['startLauncher', ...args]),
@@ -151,7 +152,9 @@ for (const portfolio of [false, true]) {
     deps.saveResult = () => new Promise(done => { resolve = done; });
     const attempt = action('switch-port', args);
     await action('switch-port', args);
-    assert.deepEqual(calls, [[portfolio ? 'savePortfolio' : 'saveLauncher', { id: 'app', updates: { customBackendPort: 8081 } }]]);
+    assert.deepEqual(calls, [[portfolio ? 'savePortfolio' : 'saveLauncher', { id: 'app', updates: {
+      customBackendPort: 8081, portRetryContext: { targetMode: 'local', role: 'backend', expectedPort: 8080 }
+    } }]]);
     resolve(true);
     await attempt;
     const expected = portfolio ? ['startPortfolio', updated] : ['startLauncher', updated, options];
@@ -176,6 +179,21 @@ test('failed save keeps the same launch feedback; fixed Docker and occupied or i
   const fixed = setupRecovery({ project: { launchMode: 'docker', composePortSupport: { backend: 'fixed' } } });
   await fixed.action('switch-port', { role: 'backend', port: 8081 });
   assert.deepEqual(fixed.calls, []);
+});
+
+test('structured retry failure stays attached to the same job and never restarts', async () => {
+  const { action, deps, feedback, p, calls } = setupRecovery({ project: { localOverrideSupport: { backend: 'file-writeback' } } });
+  const job = feedback.jobs.value[p.key];
+  const args = { role: 'backend', port: 8081 };
+  await action('switch-port', { ...args, portRetryContext: { targetMode: 'docker', role: 'backend', expectedPort: 8080 } });
+  assert.deepEqual(calls, []);
+  assert.equal(job.portSaveFailure.code, 'PORT_RETRY_CONTEXT_MISMATCH');
+  const res = { success: false, code: 'WRITEBACK_DRIFT', drift: { file: 'start.sh' }, rollbackFailedFiles: ['start.sh'] };
+  deps.saveResult = async () => res;
+  await action('switch-port', args);
+  assert.deepEqual(job.portSaveFailure, res);
+  assert.strictEqual(feedback.jobs.value[p.key], job);
+  assert.equal(calls.length, 1);
 });
 
 test('missing local command offers Docker recovery only when Compose exists', async () => {

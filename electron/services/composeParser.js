@@ -38,7 +38,7 @@ function getEnvSignature(dir, extraFiles = []) {
   return mtimes.join('|');
 }
 
-function loadProjectEnvMap(dir, extraFiles = []) {
+function loadProjectEnvMap(dir, extraFiles = [], readFile = (file) => fs.readFileSync(file, 'utf8')) {
   const envMap = Object.create(null);
   let combinedRaw = '';
   const mtimes = [];
@@ -51,7 +51,7 @@ function loadProjectEnvMap(dir, extraFiles = []) {
         const st = fs.statSync(p);
         if (!st.isFile()) continue;
         mtimes.push(`${p}:${st.mtimeMs}`);
-        const raw = fs.readFileSync(p, 'utf8');
+        const raw = readFile(p);
         combinedRaw += '\n' + raw;
         parseEnvRaw(raw, envMap);
       } catch {}
@@ -141,7 +141,7 @@ function splitPortFields(raw) {
   return [...fields, raw.slice(start)];
 }
 
-export function normalizePortEntry(entry, envMap = {}) {
+export function normalizePortEntry(entry, envMap = {}, { source = false } = {}) {
   if (entry == null) return null;
   const long = typeof entry === 'object' && !Array.isArray(entry);
   const raw = long ? JSON.stringify(entry) : String(entry).trim();
@@ -159,6 +159,7 @@ export function normalizePortEntry(entry, envMap = {}) {
   return {
     host: portValue(hostValue.text), container, protocol: (long ? entry.protocol : protocol) === 'udp' ? 'udp' : 'tcp',
     hostIp: hostIp.text, raw, envVar, isDynamic: !published,
+    ...(source ? { published, hasDefault: Boolean(envVar && token.op), defaultPort: envVar && token.op ? portValue(token.fallback) : null } : {}),
     unresolved: hostValue.unresolved || targetValue.unresolved || hostIp.unresolved
   };
 }
@@ -285,7 +286,46 @@ function mergeDocuments(base, override, env) {
   return { ...base, ...override, services };
 }
 
-function roleInfo(parsedServices, rawServices) {
+function composeVariableUses(documents, key) {
+  let count = 0;
+  const scan = value => {
+    if (value && typeof value === 'object') Object.values(value).forEach(scan);
+    else for (const ref of variableReferences(String(value ?? ''))) if (ref === key) count++;
+  };
+  for (const document of documents) for (const service of Object.values(document?.services || {})) {
+    if (!service) continue;
+    scan(service);
+    // Compose also passes through bare environment keys, without interpolation.
+    if (Array.isArray(service.environment) ? service.environment.includes(key) :
+      Object.hasOwn(service.environment || {}, key) && service.environment[key] == null) count++;
+  }
+  for (const document of documents) for (const [keyName, value] of Object.entries(document || {})) if (keyName !== 'services' && !keyName.startsWith('x-')) scan(value);
+  return count;
+}
+
+function sourcePorts(raw, file, env) {
+  const doc = YAML.parseDocument(raw, { merge: true, uniqueKeys: true });
+  if (doc.errors.length || doc.warnings.length) return [];
+  const services = doc.get('services', true);
+  const out = [];
+  for (const { key, value } of YAML.isMap(services) ? services.items : []) {
+    const ports = YAML.isMap(value) && value.get('ports', true);
+    for (const node of YAML.isSeq(ports) ? ports.items : []) {
+      if (!YAML.isScalar(node) && !YAML.isMap(node)) continue;
+      const entry = normalizePortEntry(node.toJSON(), env, { source: true });
+      if (!entry) continue;
+      const published = YAML.isMap(node) ? node.get('published', true) : node;
+      const range = YAML.isScalar(published) ? published.range.slice(0, 2) : null;
+      const [start, end] = node.range;
+      const lineAt = offset => raw.slice(0, offset).split('\n').length;
+      out.push({ ...entry, sourceFile: file, serviceName: String(key.value), syntax: YAML.isMap(node) ? 'long' : 'short',
+        rawYamlEntry: raw.slice(start, end), lineRange: [lineAt(start), lineAt(end - 1)], publishedRange: range });
+    }
+  }
+  return out;
+}
+
+function roleInfo(parsedServices, sourceServices) {
   const info = { composePortSupport: {}, composePortEnvVars: {} };
   for (const role of ['frontend', 'backend']) {
     const candidates = parsedServices.filter((service) => service.role === role);
@@ -294,20 +334,10 @@ function roleInfo(parsedServices, rawServices) {
     const key = mapping?.envVar;
     let occurrences = 0;
     if (isPortEnvKey(key)) {
-      for (const { name } of parsedServices) {
-        for (const entry of rawServices?.[name]?.ports || []) {
-          const long = typeof entry === 'object' && entry !== null;
-          const fields = long ? [] : splitPortFields(String(entry));
-          const values = long ? [entry.published, entry.target, entry.host_ip] : fields;
-          for (const value of values) {
-            for (const reference of variableReferences(String(value ?? ''))) {
-              if (reference === key) occurrences++;
-            }
-          }
-        }
-      }
+      occurrences = composeVariableUses(sourceServices, key);
     }
-    const safe = occurrences === 1 && mapping.container !== null;
+    const safe = occurrences === 1 && mapping.container !== null &&
+      service.ports.filter(p => !p.isDynamic && p.container === mapping.container && (p.host !== null || p.envVar)).length === 1;
     info[`${role}Port`] = mapping?.host ?? service?.ports.find((p) => p.host !== null)?.host ?? null;
     info[`${role}ServiceName`] = service?.name || '';
     info.composePortSupport[role] = safe ? 'env' : service?.ports.length ? 'fixed' : 'none';
@@ -340,7 +370,9 @@ export function invalidateComposeCache(composeFilePathOrDir) {
  * Parses docker-compose.yml via YAML 1.2 parser to extract services, ports, env vars,
  * pre-parsed databases, OrbStack domains, and inferred tech stack.
  */
-export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) {
+export function inspectComposeFile(composeFilePath, { overrideFile = '', projectEnv = process.env, readFile } = {}) {
+  const cacheable = !readFile && projectEnv === process.env;
+  const read = readFile || ((file) => fs.readFileSync(file, 'utf8'));
   if (!composeFilePath || !fs.existsSync(composeFilePath)) {
     return {
       services: [],
@@ -357,32 +389,53 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
   }
 
   try {
-    const dir = path.dirname(composeFilePath);
     overrideFile = resolveComposeOverride(composeFilePath, overrideFile);
+    composeFilePath = fs.realpathSync(composeFilePath);
+    const dir = path.dirname(composeFilePath);
     const key = JSON.stringify([composeFilePath, overrideFile]);
     const mtime = [composeFilePath, overrideFile].filter(Boolean).map((file) => {
       const stat = fs.statSync(file);
       return `${stat.mtimeMs}:${stat.size}`;
     }).join('|');
-    const cached = composeCache.get(key);
-    const runtimeSignature = (keys) => JSON.stringify(keys.map((name) => process.env[name]));
+    const cached = cacheable && composeCache.get(key);
+    const runtimeSignature = (keys) => JSON.stringify(keys.map((name) => projectEnv[name]));
     if (cached?.mtime === mtime && getEnvSignature(dir, cached.extraEnvFiles) === cached.envSignature &&
         runtimeSignature(cached.runtimeKeys) === cached.runtimeSignature) return cached.data;
 
-    const content = fs.readFileSync(composeFilePath, 'utf8');
-    const overrideContent = overrideFile ? fs.readFileSync(overrideFile, 'utf8') : '';
+    const content = read(composeFilePath);
+    const overrideContent = overrideFile ? read(overrideFile) : '';
+    let validSource = true;
     const parse = (raw) => {
-      try { return YAML.parse(raw, { merge: true }); } catch { return null; }
+      try {
+        const parsed = YAML.parseDocument(raw, { merge: true });
+        if (parsed.errors.length) { validSource = false; return null; }
+        const doc = parsed.toJS();
+        if (parsed.warnings.length || doc?.include || Object.values(doc?.services || {}).some(s => s?.extends)) validSource = false;
+        return doc;
+      } catch { validSource = false; return null; }
     };
     let doc = parse(content);
     const overrideDoc = parse(overrideContent);
-    const extraEnvFiles = [doc, overrideDoc].flatMap((item) => Object.values(item?.services || {}).flatMap(collectServiceEnvFiles));
-    const { envMap, combinedRaw: rootEnvRaw, signature: envSignature } = loadProjectEnvMap(dir, extraEnvFiles);
+    const sourceDocuments = [doc, overrideDoc];
+    const extraEnvFiles = sourceDocuments.flatMap((item) => Object.values(item?.services || {}).flatMap(collectServiceEnvFiles));
+    const { envMap, combinedRaw: rootEnvRaw, signature: envSignature } = loadProjectEnvMap(dir, extraEnvFiles, read);
     const runtimeKeys = [...new Set(variableReferences(content + '\n' + overrideContent))];
     const portEnv = Object.create(null);
     const dotenv = path.join(dir, '.env');
-    if (fs.existsSync(dotenv)) parseEnvRaw(fs.readFileSync(dotenv, 'utf8'), portEnv);
-    for (const name of runtimeKeys) if (process.env[name] !== undefined) portEnv[name] = process.env[name];
+    const dotenvRaw = fs.existsSync(dotenv) ? read(dotenv) : '';
+    parseEnvRaw(dotenvRaw, portEnv);
+    const dotenvKeys = new Set(Object.keys(portEnv));
+    const dotenvReferences = new Set(variableReferences(dotenvRaw));
+    const dotenvIsServiceEnv = extraEnvFiles.some(file => {
+      try { return fs.realpathSync(path.resolve(dir, interpolateValue(file, portEnv))) === fs.realpathSync(dotenv); }
+      catch { return false; }
+    });
+    for (const name of runtimeKeys) if (projectEnv[name] !== undefined) portEnv[name] = projectEnv[name];
+    const portSources = [...sourcePorts(content, composeFilePath, portEnv),
+      ...(overrideFile ? sourcePorts(overrideContent, overrideFile, portEnv) : [])].map(node => ({ ...node,
+        variableState: !node.envVar ? 'literal' : composeVariableUses(sourceDocuments, node.envVar) !== 1 || projectEnv[node.envVar] !== undefined ||
+          dotenvReferences.has(node.envVar) || dotenvKeys.has(node.envVar) && dotenvIsServiceEnv ? 'blocked' :
+          dotenvKeys.has(node.envVar) ? 'dotenv' : node.hasDefault ? 'default' : 'runtime' }));
     if (overrideDoc) doc = mergeDocuments(doc, overrideDoc, portEnv);
 
     const parsedServices = [];
@@ -394,6 +447,8 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
           for (const pEntry of svcDef.ports) {
             const normalized = normalizePortEntry(pEntry, portEnv);
             if (normalized) {
+              // Preserve the legacy enumerable mapping shape. Physical source
+              // nodes are exposed separately in portSources (including duplicates).
               ports.push(normalized);
             }
           }
@@ -403,7 +458,7 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
         let svcLocalEnvMap = envMap;
         let svcEnvFileRaw = '';
         if (svcEnvFiles.length > 0) {
-          const loaded = loadProjectEnvMap(dir, svcEnvFiles);
+          const loaded = loadProjectEnvMap(dir, svcEnvFiles, read);
           svcLocalEnvMap = { ...envMap, ...loaded.envMap };
           svcEnvFileRaw = loaded.combinedRaw;
         }
@@ -470,7 +525,7 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
 
     const tech = inferTechStack(content + '\n' + overrideContent, composeFilePath);
     classifyServices(parsedServices, databases);
-    const roles = roleInfo(parsedServices, doc?.services);
+    const roles = roleInfo(parsedServices, sourceDocuments);
     for (const s of parsedServices) {
       delete s.envFileRaw;
       s.orbLocalUrl = `https://${s.name.toLowerCase()}.${composeProjectName}.orb.local`;
@@ -478,12 +533,15 @@ export function inspectComposeFile(composeFilePath, { overrideFile = '' } = {}) 
     const primary = (roles.frontendServiceName || roles.backendServiceName || parsedServices.find((s) => s.role !== 'middleware')?.name || parsedServices[0]?.name || 'app').toLowerCase();
     const primaryPort = roles.frontendPort ?? roles.backendPort ?? parsedServices.find((s) => s.name.toLowerCase() === primary && s.role !== 'middleware')?.ports.find((p) => p.host !== null)?.host;
     const result = {
-      services: serviceNames, serviceNames, parsedServices, hostPorts, tech, ...roles, overrideFile,
+      services: serviceNames, serviceNames, parsedServices, hostPorts, tech, ...roles, baseFile: composeFilePath, overrideFile, portSources,
+      sourceValid: validSource && Boolean(sourceDocuments[0] && (!overrideFile || sourceDocuments[1])),
       defaultUrl: primaryPort ? `http://localhost:${primaryPort}` : '',
       orbProjectName: composeProjectName, orbLocalUrl: `https://${primary}.${composeProjectName}.orb.local`, databases
     };
-    if (composeCache.size >= 128) composeCache.delete(composeCache.keys().next().value);
-    composeCache.set(key, { mtime, extraEnvFiles, envSignature, runtimeKeys, runtimeSignature: runtimeSignature(runtimeKeys), data: result });
+    if (cacheable) {
+      if (composeCache.size >= 128) composeCache.delete(composeCache.keys().next().value);
+      composeCache.set(key, { mtime, extraEnvFiles, envSignature, runtimeKeys, runtimeSignature: runtimeSignature(runtimeKeys), data: result });
+    }
     return result;
   } catch (err) {
     return {

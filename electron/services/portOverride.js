@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { commandRoles, getEffectiveBindings, isPortEnvKey } from '../../shared/portConflictPlanner.js';
+import { commandRoles, getEffectiveBindings, isPortEnvKey, isRoleOverridable } from '../../shared/portConflictPlanner.js';
 import { explicitCommandPort, portNumber, readPortConfig } from './portDetector.js';
 
 const rolePort = { frontend: 'FrontendPort', backend: 'BackendPort' };
@@ -100,7 +100,7 @@ function rewrite(command, tokens, cli, pkg, port) {
   return next && [...tokens.slice(0, count), ...next].join(' ');
 }
 
-export function planLocalLaunch(project = {}, detected = project) {
+export function planLocalLaunch(project = {}, detected = project, writeback = {}) {
   const command = String(project.devCommand || project.command || '').trim();
   const root = project.projectDir || project.cwd || '';
   const cd = command.match(/^(cd\s+("[^"$`\\]+"|'[^']+'|[\w./-]+)\s*&&\s*)/);
@@ -108,12 +108,13 @@ export function planLocalLaunch(project = {}, detected = project) {
   const cwd = path.resolve(root || '.', sub);
   const body = cd ? command.slice(cd[0].length) : command;
   const tokens = words(body);
-  const pm = body.match(/^(npm|pnpm|yarn|bun)\s+(?:(run)\s+)?([\w:-]+)(?=\s|$)/);
+  const pm = body.match(/^(npm|pnpm|yarn|bun)\s+(?:(?:--prefix|-C)\s+("[^"$`\\]+"|'[^']+'|[\w./-]+)\s+)?(?:(run)\s+)?([\w:-]+)(?=\s|$)/);
   let pkg;
-  if (root && pm && (pm[1] !== 'npm' || pm[2] || pm[3] === 'start')) {
+  if (root && pm && (pm[1] !== 'npm' || pm[3] || pm[4] === 'start')) {
     try {
-      const script = JSON.parse(readPortConfig(root, path.join(cwd, 'package.json')))?.scripts?.[pm[3]];
-      if (typeof script === 'string') pkg = { body: script.trim(), length: pm[2] ? 3 : 2, manager: pm[1] };
+      const packageCwd = path.resolve(cwd, unquote(pm[2]) || '.');
+      const script = JSON.parse(readPortConfig(root, path.join(packageCwd, 'package.json')))?.scripts?.[pm[4]];
+      if (typeof script === 'string') pkg = { body: script.trim(), length: words(pm[0]).length, manager: pm[1] };
     } catch {}
   }
   const inspected = pkg?.body || body;
@@ -127,7 +128,9 @@ export function planLocalLaunch(project = {}, detected = project) {
   const fixedRoles = script && path.dirname(path.resolve(cwd, script)) === path.resolve(root || '.')
     ? detected.fixedScriptPorts?.[path.basename(script)] : null;
   const multi = composite(body) || composite(inspected) || shell;
-  const available = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] || detected[`detected${rolePort[role]}`] || project[`${role}Port`] || project[`custom${rolePort[role]}`]);
+  const rolePresence = project.rolePresence || detected.rolePresence;
+  const available = Object.keys(rolePort).filter((role) => rolePresence?.[role] !== 'absent' &&
+    (detected[`${role}Dir`] || detected[`detected${rolePort[role]}`] || project[`${role}Port`] || project[`custom${rolePort[role]}`] || writeback[role]?.target));
   const dirRoles = Object.keys(rolePort).filter((role) => detected[`${role}Dir`] && path.resolve(root || '.', detected[`${role}Dir`]) === cwd);
   if (cd && !dirRoles.length) {
     const leaf = path.basename(cwd);
@@ -139,13 +142,15 @@ export function planLocalLaunch(project = {}, detected = project) {
   const opaque = shell || /\b(?:concurrently|npm-run-all|run-p|run-s)\b/.test(inspected);
   const otherDir = /(?:&&|;|\|)\s*cd\s/.test(inspected);
   const multiRoles = opaque || otherDir ? [...new Set([...available, ...commandMatches])] : [...new Set([...dirRoles, ...commandMatches])];
-  const activeRoles = !command ? [] : multi
+  const selectedRoles = !command ? [] : multi
     ? (multiRoles.length ? multiRoles : available.length ? available : ['frontend'])
     : directJava || (springOptions.length && commandMatches.length === 1) ? ['backend']
       : cd && dirRoles.length === 1 ? dirRoles
         : cli ? [cli[0]] : commandMatches.length ? commandMatches
           : dirRoles.length === 1 ? dirRoles : available.length === 1 ? available
             : (/^node\b/.test(inspected) && available.includes('backend')) ? ['backend'] : ['frontend'];
+  const activeRoles = [...new Set([...selectedRoles, ...Object.keys(writeback).filter(role => writeback[role]?.writable)])]
+    .filter(role => rolePresence?.[role] !== 'absent');
   let finalCommand = command;
   const env = {};
   const localOverrideSupport = { frontend: 'none', backend: 'none' };
@@ -167,14 +172,16 @@ export function planLocalLaunch(project = {}, detected = project) {
     const inlineAssignment = /^(?:env\s+)?[A-Za-z_]\w*=/.test(inspected);
     const envOnly = !lockedSpringPort && !inlineAssignment && !fixedRoles?.includes(role) && (multi || Boolean(detected.portEnvKeys?.[role]) ||
       /^(?:npm|pnpm|yarn|bun|node|mvnw?|\.\/mvnw|gradlew?|\.\/gradlew|java)\b/.test(inspected));
-    const support = rewritten ? 'cli+env' : envOnly ? 'env-only' : 'unsupported';
+    const fileTarget = writeback[role]?.target;
+    const support = fileTarget ? 'file-writeback' : writeback[role]?.supportKind === 'unsupported' ? 'unsupported' :
+      rewritten ? 'cli+env' : envOnly ? 'env-only' : 'unsupported';
     localOverrideSupport[role] = support;
     const explicit = !multi && (cli?.[0] === role || commandMatches.includes(role))
       ? explicitCommandPort(pkg ? `${inspected} ${tokens?.slice(pkg.length).join(' ') || ''}` : body, role)
       : null;
-    const base = (springCLI ? springPort : null) ?? explicit?.port ?? portNumber(detected[`detected${suffix}`]) ?? portNumber(project[`${role}Port`]);
-    configuredPorts[`${role}Port`] = lockedSpringPort ? base : custom ?? base;
-    if (custom && support !== 'unsupported') {
+    const base = fileTarget?.currentPort ?? (springCLI ? springPort : null) ?? explicit?.port ?? portNumber(detected[`detected${suffix}`]) ?? portNumber(project[`${role}Port`]);
+    configuredPorts[`${role}Port`] = lockedSpringPort || fileTarget || support === 'unsupported' ? base : custom ?? base;
+    if (!fileTarget && custom && isRoleOverridable(support)) {
       const other = role === 'frontend' ? 'backend' : 'frontend';
       const key = detected.portEnvKeys?.[role];
       const injected = [...keys[role]];
@@ -185,9 +192,9 @@ export function planLocalLaunch(project = {}, detected = project) {
       if (rewritten) finalCommand = `${cd?.[0] || ''}${rewritten}`;
     }
     const envOverride = custom && support === 'env-only';
-    const port = custom && (rewritten || envOverride) ? custom : base;
+    const port = !fileTarget && custom && isRoleOverridable(support) && (rewritten || envOverride) ? custom : base;
     launchPorts[`${role}Port`] = port;
-    const binding = { port, role, source: detected.portSources?.[role] || 'local', overridable: support !== 'unsupported' };
+    const binding = { port, role, source: detected.portSources?.[role] || 'local', overridable: isRoleOverridable(support) };
     const lowConfidence = !envOverride && port === base && /^(?:Go|Rust) 默认$/.test(detected.portSources?.[role] || '');
     if (port && !lowConfidence) bindings.push(binding);
     if (envOverride) envOverrideRoles.add(role);
@@ -214,7 +221,7 @@ export function buildComposeLaunchPlan(project, inspected = project) {
   for (const [role, suffix] of Object.entries(rolePort)) {
     const key = inspected.composePortEnvVars?.[role];
     const port = portNumber(project[`custom${suffix}`]);
-    if (portSupport[role] === 'env' && isPortEnvKey(key) && port) env[key] = String(port);
+    if (project.rolePresence?.[role] !== 'absent' && (portSupport[role] === 'env' || inspected.composeRuntimeOverrides?.[role]) && isPortEnvKey(key) && port) env[key] = String(port);
   }
   const effectivePorts = { frontendPort: null, backendPort: null, hostPorts: [] };
   const bindings = getEffectiveBindings({ ...project, ...inspected, launchMode: 'docker',
@@ -224,5 +231,12 @@ export function buildComposeLaunchPlan(project, inspected = project) {
     if (role in rolePort) effectivePorts[`${role}Port`] ??= port;
     if (!effectivePorts.hostPorts.includes(port)) effectivePorts.hostPorts.push(port);
   }
-  return { composePath: project.composePath || '', overrideFile: inspected.overrideFile ?? project.overrideFile ?? project.composeOverride ?? project.composeOverrideFile ?? '', env, effectivePorts, portSupport };
+  const services = Object.fromEntries((inspected.parsedServices || []).map(service => {
+    const role = Object.keys(rolePort).find(r => inspected[`${r}ServiceName`] === service.name);
+    const primary = role && service.ports.find(p => !p.isDynamic && (p.host != null || p.envVar));
+    return [service.name, service.ports.map(p => ({ host: p === primary ? effectivePorts[`${role}Port`] : p.host,
+      container: p.container, hostIp: p.hostIp, protocol: p.protocol, isDynamic: p.isDynamic }))];
+  }));
+  return { composePath: project.composePath || '', overrideFile: inspected.overrideFile ?? project.overrideFile ?? project.composeOverride ?? project.composeOverrideFile ?? '',
+    env, effectivePorts, portSupport, services, roleServices: { frontend: inspected.frontendServiceName, backend: inspected.backendServiceName } };
 }

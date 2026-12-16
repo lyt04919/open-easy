@@ -774,7 +774,7 @@ import CommandPalette from './components/CommandPalette.vue';
 import SystemPruneModal from './components/SystemPruneModal.vue';
 import { useTheme } from './composables/useTheme.js';
 import { useKeyboardNav } from './composables/useKeyboardNav.js';
-import { bindingPorts, parsePortDraft, portRetryOccupiedSet, portRoles, resolvePortConflictTarget } from './utils/portConfiguration.js';
+import { bindingPorts, parsePortDraft, portConfigUpdates, portLaunchMode, portRetryOccupiedSet, portRoles, portSaveError, portSaveFeedback, resolvePortConflictTarget } from './utils/portConfiguration.js';
 import { stagger as staggerRows } from './utils/motionKit.js';
 
 const ProjectDetailModal = defineAsyncComponent(() => import('./components/ProjectDetailModal.vue'));
@@ -1179,7 +1179,7 @@ const conflictOwner = computed(() => {
     (conflict.pid && p.devPid === conflict.pid));
 });
 
-async function jobAction(action, { role, port } = {}) {
+async function jobAction(action, { role, port, portRetryContext } = {}) {
   const job = jobs.value[visibleId.value];
   if (!job || recoveringJobs.value.has(job.id)) return;
   const p = catalog.value.find(item => item.key === job.id) || job.project;
@@ -1200,10 +1200,20 @@ async function jobAction(action, { role, port } = {}) {
         const target = resolvePortConflictTarget(attemptedProject, job.conflict, job.error);
         if (!target.ambiguous && role !== target.role) return;
         const chosen = resolvePortConflictTarget(attemptedProject, { ...job.conflict, role }, job.error);
-        const occupied = portRetryOccupiedSet(projects.value, portfolioItems.value, conflicts.value, target.conflictPort);
-        if (!chosen.overridable || chosen.currentPort === newPort || occupied.has(newPort)) return;
+        const occupied = portRetryOccupiedSet(projects.value, portfolioItems.value, conflicts.value, target.conflictPort, attemptedProject);
+        if (!chosen.overridable || !chosen.currentPort || chosen.role !== role || chosen.currentPort === newPort || occupied.has(newPort)) return;
+        const context = { targetMode: portLaunchMode(attemptedProject), role, expectedPort: chosen.currentPort };
+        if (portRetryContext && Object.keys(context).some(key => context[key] !== portRetryContext[key])) {
+          job.portSaveFailure = { success: false, code: 'PORT_RETRY_CONTEXT_MISMATCH', error: '启动目标已变化，请重新检查冲突' };
+          return;
+        }
         const save = p.portfolio ? handleUpdatePortfolioItem : handleUpdateConfig;
-        if (!await save({ id: p.id, updates: { [selected.custom]: newPort } })) return;
+        job.portSaveFailure = null;
+        const res = await save({ id: p.id, updates: { [selected.custom]: newPort, portRetryContext: context } });
+        if (!res || res.success === false) {
+          if (jobs.value[job.id] === job) job.portSaveFailure = res || { success: false, error: '保存端口失败' };
+          return;
+        }
         const latest = (p.portfolio ? portfolioItems.value : projects.value).find(item => item.id === p.id);
         if (latest?.[selected.custom] !== newPort) {
           toast('⚠️', '尚未读取到最新端口配置，请确认端口设置后重试');
@@ -1661,22 +1671,24 @@ async function handleLaunchPortfolioApp(item) {
 
 async function handleUpdatePortfolioItem({ id, updates }) {
   const cleanUpdates = JSON.parse(JSON.stringify(updates || {}));
-  if (window.electronAPI?.updatePortfolioItem) {
-    try {
+  const portUpdate = portConfigUpdates(cleanUpdates);
+  try {
+    if (window.electronAPI?.updatePortfolioItem) {
       const res = await window.electronAPI.updatePortfolioItem(id, cleanUpdates);
-      if (!(res && res?.success !== false)) throw new Error(res?.error || '保存项目信息失败');
+      if (!(res && res?.success !== false)) return configSaveFailure(res, portUpdate, '保存项目信息失败');
       refreshGeneration++;
       await refreshProjects({ includePortfolio: true });
-    } catch (err) {
-      toast('❌', `保存项目信息失败：${err.message}`);
-      return false;
+      if (portUpdate) return reportPortSave(res, cleanUpdates);
+    } else {
+      if (portUpdate) return configSaveFailure(null, true, '请在桌面应用内保存端口配置');
+      const target = portfolioItems.value.find((p) => p.id === id);
+      if (target) Object.assign(target, cleanUpdates, { updatedAt: Date.now() });
     }
-  } else {
-    const target = portfolioItems.value.find((p) => p.id === id);
-    if (target) Object.assign(target, cleanUpdates, { updatedAt: Date.now() });
+    toast('✨', '项目信息已更新');
+    return true;
+  } catch (err) {
+    return configSaveFailure({ error: err.message }, portUpdate, '保存项目信息失败');
   }
-  toast('✨', '项目信息已更新');
-  return true;
 }
 
 async function handleRemovePortfolioItem(id) {
@@ -1986,22 +1998,37 @@ async function handlePortsUpdated() {
   await refreshProjects();
 }
 
+// Port editors receive the full IPC diagnostics; existing non-port callers
+// retain their boolean save contract.
+function configSaveFailure(result, portUpdate, fallback) {
+  toast('❌', portSaveError(result, fallback), result?.rollbackFailedFiles?.length ? 6500 : 4000);
+  if (!portUpdate) return false;
+  return { ...result, success: false, error: result?.error || fallback };
+}
+
+function reportPortSave(result, updates) {
+  toast('✨', portSaveFeedback(result, updates), result?.proxySkippedReason ? 5500 : 3500);
+  return { ...result, success: true };
+}
+
 async function saveProjectChanges(id, changes) {
   const updates = JSON.parse(JSON.stringify(changes));
+  const portUpdate = portConfigUpdates(updates);
   try {
     if (window.electronAPI) {
       const res = await window.electronAPI.updateProject(id, updates);
-      if (!(res && res.success !== false)) throw new Error(res?.error || '项目已不存在');
+      if (!(res && res.success !== false)) return configSaveFailure(res, portUpdate, '保存失败或项目已不存在');
       refreshGeneration++;
       await refreshProjects({ includePortfolio: true });
+      if (portUpdate) return reportPortSave(res, updates);
     } else {
+      if (portUpdate) return configSaveFailure(null, true, '请在桌面应用内保存端口配置');
       const target = projects.value.find((p) => p.id === id);
       if (target) Object.assign(target, updates);
     }
     return true;
   } catch (err) {
-    toast('❌', `保存失败：${err.message}`);
-    return false;
+    return configSaveFailure({ error: err.message }, portUpdate, '保存失败');
   }
 }
 
@@ -2054,7 +2081,9 @@ async function handleUpdateConfig({ id, updates }) {
   const cleanUpdates = JSON.parse(JSON.stringify(updates || {}));
   refreshGeneration++;
   const target = projects.value.find((p) => p.id === id);
-  if (!await saveProjectChanges(id, cleanUpdates)) return false;
+  const result = await saveProjectChanges(id, cleanUpdates);
+  if (portConfigUpdates(cleanUpdates)) return result;
+  if (!result) return false;
   if ('launchMode' in cleanUpdates) {
     const suffix = target?.status === 'running' ? '（重启后生效）' : '';
     const msg = cleanUpdates.launchMode === 'local'
