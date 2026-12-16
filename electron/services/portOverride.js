@@ -12,6 +12,33 @@ function words(command) {
 }
 const unquote = (word = '') => word.replace(/^(['"])(.*)\1$/, '$2');
 const composite = (body) => /[;&|\n]|\b(?:concurrently|npm-run-all|run-p|run-s)\b/.test(body);
+const springPortOption = /(?:^|[\s="';&|])--server\.port(?=[=\s"';&|]|$)(?:[=\s]+["']?(\d{1,5})(?=[\s"';&|<>()]|$))?/g;
+const isJava = word => /(?:^|\/)java$/.test(unquote(word));
+
+function rewriteJavaPort(tokens, javaIndex, port, hasExplicit) {
+  if (tokens.some(word => unquote(word) === '--')) return null;
+  const jarIndex = tokens.findIndex((word, index) => index > javaIndex && unquote(word) === '-jar');
+  if (jarIndex >= 0 && (!tokens[jarIndex + 1] || unquote(tokens[jarIndex + 1]).startsWith('-'))) return null;
+  const next = [];
+  let replaced = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const word = unquote(tokens[i]);
+    if (!/^--server\.port(?:=|$)/.test(word)) {
+      next.push(tokens[i]);
+      continue;
+    }
+    if (i <= (jarIndex < 0 ? javaIndex : jarIndex + 1)) return null;
+    const value = word === '--server.port' ? tokens[++i] : word.slice('--server.port='.length);
+    if (!portNumber(unquote(value))) return null;
+    if (!replaced) next.push(`--server.port=${port}`);
+    replaced = true;
+  }
+  if (!replaced) {
+    if (hasExplicit || jarIndex < 0) return null;
+    next.push(`--server.port=${port}`);
+  }
+  return next.join(' ');
+}
 
 function adapter(body) {
   if (/^(?:vite)(?:\s|$)/.test(body)) return ['frontend', '--port', 'vite'];
@@ -90,6 +117,10 @@ export function planLocalLaunch(project = {}, detected = project) {
     } catch {}
   }
   const inspected = pkg?.body || body;
+  const springOptions = [...(pkg ? `${inspected}\n${body}` : body).matchAll(springPortOption)];
+  const springPort = portNumber(springOptions.at(-1)?.[1]);
+  const javaIndex = unquote(tokens?.[0]) === 'exec' ? 1 : 0;
+  const directJava = !pkg && isJava(tokens?.[javaIndex]);
   const cli = adapter(inspected);
   const shell = /^(?:(?:bash|sh|zsh)\s|\S+\.(?:sh|command)(?:\s|$))/.test(body);
   const script = shell && tokens && unquote(tokens[/^(?:bash|sh|zsh)\s/.test(body) ? 1 : 0]);
@@ -104,15 +135,17 @@ export function planLocalLaunch(project = {}, detected = project) {
     if (/^(?:back(?:end)?|api|server|services?|core)$/.test(leaf)) dirRoles.push('backend');
   }
   const commandMatches = commandRoles(inspected);
+  if ((directJava || springOptions.length) && !commandMatches.includes('backend')) commandMatches.push('backend');
   const opaque = shell || /\b(?:concurrently|npm-run-all|run-p|run-s)\b/.test(inspected);
   const otherDir = /(?:&&|;|\|)\s*cd\s/.test(inspected);
   const multiRoles = opaque || otherDir ? [...new Set([...available, ...commandMatches])] : [...new Set([...dirRoles, ...commandMatches])];
   const activeRoles = !command ? [] : multi
     ? (multiRoles.length ? multiRoles : available.length ? available : ['frontend'])
-    : cd && dirRoles.length === 1 ? dirRoles
-      : cli ? [cli[0]] : commandMatches.length ? commandMatches
-        : dirRoles.length === 1 ? dirRoles : available.length === 1 ? available
-          : (/^node\b/.test(inspected) && available.includes('backend')) ? ['backend'] : ['frontend'];
+    : directJava || (springOptions.length && commandMatches.length === 1) ? ['backend']
+      : cd && dirRoles.length === 1 ? dirRoles
+        : cli ? [cli[0]] : commandMatches.length ? commandMatches
+          : dirRoles.length === 1 ? dirRoles : available.length === 1 ? available
+            : (/^node\b/.test(inspected) && available.includes('backend')) ? ['backend'] : ['frontend'];
   let finalCommand = command;
   const env = {};
   const localOverrideSupport = { frontend: 'none', backend: 'none' };
@@ -123,18 +156,24 @@ export function planLocalLaunch(project = {}, detected = project) {
   for (const role of activeRoles) {
     const suffix = rolePort[role];
     const custom = portNumber(project[`custom${suffix}`]);
+    const springCLI = role === 'backend' && springOptions.length > 0;
     const sameRole = !multi && cli?.[0] === role && tokens;
-    const rewritten = sameRole && rewrite(body, tokens, cli, pkg, custom ?? 1024);
+    const rewritten = !multi && directJava && role === 'backend'
+      ? rewriteJavaPort(tokens, javaIndex, custom ?? 1024, springCLI)
+      : !springCLI && sameRole && rewrite(body, tokens, cli, pkg, custom ?? 1024);
+    // Spring CLI options take precedence over SERVER_PORT. Never project a port
+    // override if the command still carries the original Spring option.
+    const lockedSpringPort = springCLI && !rewritten;
     const inlineAssignment = /^(?:env\s+)?[A-Za-z_]\w*=/.test(inspected);
-    const envOnly = !inlineAssignment && !fixedRoles?.includes(role) && (multi || Boolean(detected.portEnvKeys?.[role]) ||
+    const envOnly = !lockedSpringPort && !inlineAssignment && !fixedRoles?.includes(role) && (multi || Boolean(detected.portEnvKeys?.[role]) ||
       /^(?:npm|pnpm|yarn|bun|node|mvnw?|\.\/mvnw|gradlew?|\.\/gradlew|java)\b/.test(inspected));
     const support = rewritten ? 'cli+env' : envOnly ? 'env-only' : 'unsupported';
     localOverrideSupport[role] = support;
     const explicit = !multi && (cli?.[0] === role || commandMatches.includes(role))
       ? explicitCommandPort(pkg ? `${inspected} ${tokens?.slice(pkg.length).join(' ') || ''}` : body, role)
       : null;
-    const base = explicit?.port ?? portNumber(detected[`detected${suffix}`]) ?? portNumber(project[`${role}Port`]);
-    configuredPorts[`${role}Port`] = custom ?? base;
+    const base = (springCLI ? springPort : null) ?? explicit?.port ?? portNumber(detected[`detected${suffix}`]) ?? portNumber(project[`${role}Port`]);
+    configuredPorts[`${role}Port`] = lockedSpringPort ? base : custom ?? base;
     if (custom && support !== 'unsupported') {
       const other = role === 'frontend' ? 'backend' : 'frontend';
       const key = detected.portEnvKeys?.[role];

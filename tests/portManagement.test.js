@@ -430,6 +430,61 @@ test('local backend overrides preserve Django host, replace Flask/Uvicorn flags 
   assert.equal(spring.launchPorts.backendPort, 8222);
 });
 
+test('direct Java launch rewrites the Spring CLI port and keeps the command, bindings and entry in sync', () => {
+  for (const [devCommand, command] of [
+    ['java -jar app.jar --server.port=8080', 'java -jar app.jar --server.port=8081'],
+    ['java -Xmx512m -jar "my app.jar" --server.port 8080 --spring.profiles.active=dev',
+      'java -Xmx512m -jar "my app.jar" --server.port=8081 --spring.profiles.active=dev'],
+    ['cd backend && exec "/opt/java/bin/java" -jar app.jar --server.port="8080"',
+      'cd backend && exec "/opt/java/bin/java" -jar app.jar --server.port=8081'],
+    ['java -cp classes com.example.Main --server.port=8080', 'java -cp classes com.example.Main --server.port=8081'],
+    ['java -jar app.jar --spring.profiles.active=dev', 'java -jar app.jar --spring.profiles.active=dev --server.port=8081']
+  ]) {
+    const detected = { detectedBackendPort: 8080 };
+    const original = planLocalLaunch({ devCommand }, detected);
+    assert.equal(original.command, devCommand);
+    assert.equal(original.entryPort, 8080);
+    const plan = planLocalLaunch({ devCommand, customBackendPort: 8081 }, detected);
+    assert.equal(plan.command, command);
+    assert.equal(plan.localOverrideSupport.backend, 'cli+env');
+    assert.equal(plan.env.SERVER_PORT, '8081');
+    assert.equal(plan.envPortOverride, false);
+    assert.deepEqual(plan.bindings, [{ port: 8081, role: 'backend', source: 'local', overridable: true }]);
+    assert.equal(plan.launchPorts.backendPort, 8081);
+    assert.equal(plan.entryPort, 8081);
+  }
+});
+
+test('unsafe Spring CLI commands are left unchanged and preflight uses the real backend port', (t) => {
+  const { root, put } = fixture(t);
+  put('package.json', { scripts: { start: 'java -jar app.jar --server.port=8080' } });
+  for (const devCommand of [
+    'java -jar app.jar --server.port=8080 && echo done',
+    'java -jar "$APP_JAR" --server.port=8080',
+    'java -jar app.jar --server.port 8080 > app.log',
+    './mvnw spring-boot:run -Dspring-boot.run.arguments="--server.port=8080"',
+    './gradlew bootRun --args="--server.port 8080"',
+    'npm start'
+  ]) {
+    const plan = planLocalLaunch({ projectDir: root, devCommand, customBackendPort: 8081 }, { detectedBackendPort: 8079 });
+    assert.equal(plan.command, devCommand);
+    assert.equal(plan.overrideSupport, 'unsupported');
+    assert.equal(plan.localOverrideSupport.backend, 'unsupported');
+    assert.deepEqual(plan.env, {});
+    assert.equal(plan.envPortOverride, false);
+    assert.deepEqual(plan.bindings, [{ port: 8080, role: 'backend', source: 'local', overridable: false }]);
+    assert.equal(plan.configuredPorts.backendPort, 8080);
+    assert.equal(plan.launchPorts.backendPort, 8080);
+    assert.equal(plan.entryPort, 8080);
+  }
+  const combined = planLocalLaunch({ devCommand: 'vite --port=5173 & java -jar app.jar --server.port=8080',
+    customFrontendPort: 5174, customBackendPort: 8081 }, { detectedFrontendPort: 5173 });
+  assert.equal(combined.localOverrideSupport.backend, 'unsupported');
+  assert.equal(combined.env.SERVER_PORT, undefined);
+  assert.equal(combined.launchPorts.backendPort, 8080);
+  assert.deepEqual(combined.bindings.map(({ port }) => port), [5174, 8080]);
+});
+
 test('composite and package scripts get env-only treatment, without shared PORT or cross-role injection', (t) => {
   const { root, put } = fixture(t);
   put('package.json', { scripts: { dev: 'concurrently "vite" "uvicorn main:app"' } });

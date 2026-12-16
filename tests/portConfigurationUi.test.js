@@ -6,6 +6,7 @@ import test from 'node:test';
 import { autoResolveBatchPortConflicts, getEffectiveBindings } from '../shared/portConflictPlanner.js';
 import { bindingPorts, formatPortPair, importScanSelection, planScanPortConflicts, portDraftUpdates, portRetryOccupiedSet, previewPortDraft, resolvePortConflictTarget, suggestPortRetry } from '../src/utils/portConfiguration.js';
 import { inspectProjectPorts, trustedPortUpdates } from '../electron/services/projectPorts.js';
+import { inspectComposeFile } from '../electron/services/composeParser.js';
 import { ConfigStore } from '../electron/services/store.js';
 
 const service = (id, overrides = {}) => ({
@@ -102,8 +103,9 @@ test('Phase 2 reselecting a linked project directory replaces old Compose detect
 test('retry identifies the conflicting role, reports ambiguity and respects mode support', () => {
   const project = service('dual');
   assert.deepEqual(resolvePortConflictTarget(project, { role: 'backend', port: 5173 }, '端口 5173 已被占用'), {
-    role: 'backend', conflictPort: 5173, currentPort: 8000, ambiguous: false, docker: false, overridable: true
+    role: 'frontend', source: 'local', conflictPort: 5173, currentPort: 5173, ambiguous: false, docker: false, overridable: true
   });
+  assert.equal(resolvePortConflictTarget(project, { role: 'backend' }, '').role, 'backend');
   assert.equal(resolvePortConflictTarget(project, { port: '8000' }, '端口 5173 已被占用').role, 'backend');
   assert.equal(resolvePortConflictTarget(project, null, 'Error: listen EADDRINUSE: address already in use :::8000').role, 'backend');
   assert.equal(resolvePortConflictTarget(project, null, 'Port 8000 is already allocated').role, 'backend');
@@ -118,6 +120,36 @@ test('retry identifies the conflicting role, reports ambiguity and respects mode
     assert.equal(resolvePortConflictTarget(compose, { role: 'frontend' }).overridable, true);
     assert.equal(resolvePortConflictTarget(compose, { role: 'backend' }).overridable, false);
   }
+});
+
+test('fixed Compose Redis and supplemental service bindings do not offer a frontend port replacement', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'open-easy-compose-conflict-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const composePath = path.join(root, 'compose.yml');
+  fs.writeFileSync(composePath, `services:
+  web:
+    image: nginx
+    ports: ['\${WEB_PORT:-8080}:80', '9000:9000']
+  redis:
+    image: redis
+    ports: ['6379:6379']
+`);
+  const project = { ...inspectComposeFile(composePath), composePath, launchMode: 'docker' };
+  assert.equal(project.composePortSupport.frontend, 'env');
+  for (const [port, source] of [[6379, 'redis'], [9000, 'web'], [9999, undefined]]) {
+    const error = `Bind for 0.0.0.0:${port} failed: port is already allocated`;
+    for (const conflict of [null, { port, role: 'frontend' }]) {
+      const target = resolvePortConflictTarget(project, conflict, error);
+      assert.equal(target.role, null);
+      assert.equal(target.conflictPort, port);
+      assert.equal(target.source, source);
+      assert.equal(target.ambiguous, false);
+      assert.equal(target.overridable, false);
+    }
+  }
+  const frontend = resolvePortConflictTarget(project, { port: 8080 });
+  assert.equal(frontend.role, 'frontend');
+  assert.equal(frontend.overridable, true);
 });
 
 test('retry suggestions skip configured and listening ports, the failed binding, and wrap at 65535', () => {
@@ -137,7 +169,8 @@ test('feedback exposes role selection, validation, fixed mapping guidance and se
   assert.match(feedback, /v-if="initialTarget.ambiguous"/);
   assert.match(feedback, /:aria-invalid="Boolean\(portError\)"/);
   assert.match(feedback, /'switch-port', \{ role: portTarget.value.role, port: newPort.value \}/);
-  assert.match(feedback, /v-else>\s*<p v-if="portTarget.docker">.*固定端口映射.*\$\{VAR\}/);
+  assert.match(feedback, /v-if="!portTarget.role">.*固定服务映射.*端口管理/);
+  assert.match(feedback, /v-else-if="portTarget.docker">.*固定端口映射.*\$\{VAR\}/);
   assert.match(feedback, /'port-settings'\)">打开端口设置/);
 });
 

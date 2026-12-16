@@ -17,18 +17,36 @@ export function parsePortDraft(value) {
 
 export function resolvePortConflictTarget(project, conflict, error) {
   const conflictPort = parsePortDraft(conflict?.port) || extractConflictPort(error);
+  const mode = project.launchMode || project.mode ||
+    (['local', 'hybrid', 'docker', 'docker-watch'].includes(project.processMode) ? project.processMode : null) ||
+    (project.composePath || project.hasCompose || (project.hostPorts?.length && !project.devCommand && !project.activeRoles) ? 'docker' : 'local');
+  const docker = mode === 'docker' || mode === 'docker-watch';
+  const isAppRole = role => portRoles.some(({ id }) => id === role);
+
+  if (conflictPort) {
+    const matches = getEffectiveBindings({ ...project, launchMode: mode }).filter(({ port }) => port === conflictPort);
+    const other = matches.find(({ role }) => !isAppRole(role));
+    if (other || !matches.length) {
+      return { role: null, source: other?.source ?? conflict?.source, conflictPort, currentPort: null, ambiguous: false, docker, overridable: false };
+    }
+    const editable = matches.filter(({ overridable }) => overridable);
+    const explicit = matches.find(({ role }) => role === conflict?.role);
+    const target = explicit || editable[0] || matches[0];
+    return {
+      role: target.role, source: target.source, conflictPort, currentPort: target.port, docker,
+      ambiguous: !explicit && new Set(editable.map(({ role }) => role)).size > 1,
+      overridable: Boolean(target.overridable)
+    };
+  }
+
   const configured = portRoles.filter(({ port }) => parsePortDraft(project[port]));
   const explicit = portRoles.find(({ id }) => id === conflict?.role);
-  const matches = configured.filter(({ port }) => Number(project[port]) === conflictPort);
-  const inferred = explicit || (matches.length === 1 ? matches[0] : null);
-  const target = inferred || (configured.length === 1 ? configured[0] : portRoles[0]);
-  const mode = project.launchMode || (project.composePath || project.hasCompose ? 'docker' : 'local');
-  const docker = mode === 'docker' || mode === 'docker-watch';
+  const target = explicit || (configured.length === 1 ? configured[0] : portRoles[0]);
   return {
     role: target.id,
     conflictPort,
     currentPort: parsePortDraft(project[target.port]) || null,
-    ambiguous: !inferred && configured.length === 2,
+    ambiguous: !explicit && configured.length === 2,
     docker,
     overridable: docker ? project.composePortSupport?.[target.id] === 'env'
       : project.localOverrideSupport?.[target.id] !== 'unsupported'

@@ -23,12 +23,13 @@
     </ol>
     <p v-else-if="job.state === 'waiting'" class="mt-2">服务尚未就绪，后台会继续探测。</p>
     <form v-if="portTarget" class="mt-3 space-y-2 rounded-xl border border-emerald-600/25 bg-emerald-500/5 p-3" @submit.prevent="retryWithPort">
-      <strong class="block text-sm">更换端口并重试</strong>
+      <strong class="block text-sm">{{ portTarget.overridable ? '更换端口并重试' : '处理端口冲突' }}</strong>
       <div class="flex flex-wrap items-center gap-2">
         <select v-if="initialTarget.ambiguous" v-model="selectedRole" aria-label="修改的端口角色" :disabled="busy" class="port-field">
           <option v-for="role in portRoles" :key="role.id" :value="role.id">{{ role.label }}</option>
         </select>
-        <span v-else>{{ portRole.label }}</span>
+        <span v-else-if="portRole">{{ portRole.label }}</span>
+        <span v-else-if="portTarget.source">{{ portTarget.source }}</span>
         <span v-if="portTarget.conflictPort" class="font-mono text-zinc-600 dark:text-zinc-400">被占用 :{{ portTarget.conflictPort }}</span>
         <span v-if="portTarget.currentPort && portTarget.currentPort !== portTarget.conflictPort" class="font-mono text-zinc-600 dark:text-zinc-400">当前 :{{ portTarget.currentPort }}</span>
       </div>
@@ -43,7 +44,8 @@
         <p v-if="portError" id="launch-port-error" aria-live="polite" class="text-rose-700 dark:text-rose-400">{{ portError }}</p>
       </template>
       <template v-else>
-        <p v-if="portTarget.docker">{{ job.project.composePortSupport?.[portTarget.role] === 'fixed' ? '当前 Compose 为固定端口映射' : '当前 Compose 端口映射不可自动修改' }}，请改为开发模式或在 Compose 中使用 <code>${VAR}</code>。</p>
+        <p v-if="!portTarget.role">{{ portTarget.source ? '此端口属于固定服务映射，无法直接更换' : '此端口未匹配到可更换的前后端端口' }}。请前往端口管理释放占用，或调整服务配置。</p>
+        <p v-else-if="portTarget.docker">{{ job.project.composePortSupport?.[portTarget.role] === 'fixed' ? '当前 Compose 为固定端口映射' : '当前 Compose 端口映射不可自动修改' }}，请改为开发模式或在 Compose 中使用 <code>${VAR}</code>。</p>
         <p v-else>当前本地启动命令不支持自动覆盖此端口，请检查启动命令与端口配置。</p>
         <button type="button" class="secondary-action" @click="emit('action', 'port-settings')">打开端口设置</button>
       </template>
@@ -120,11 +122,12 @@ function retryWithPort() {
 
 watch([job, initialTarget], () => {
   selectedRole.value = initialTarget.value?.role || '';
-  if (initialTarget.value) recommendPort();
+  portDraft.value = '';
+  if (initialTarget.value?.overridable) recommendPort();
 }, { immediate: true });
-watch(selectedRole, () => { if (portTarget.value) recommendPort(); });
+watch(selectedRole, () => { if (portTarget.value?.overridable) recommendPort(); });
 watch(occupied, () => {
-  if (portTarget.value && automaticDraft.value && !props.busy && (!newPort.value || occupied.value.has(newPort.value))) recommendPort();
+  if (portTarget.value?.overridable && automaticDraft.value && !props.busy && (!newPort.value || occupied.value.has(newPort.value))) recommendPort();
 });
 const labels = { starting: '启动中', done: '启动成功', waiting: '等待就绪', failed: '需要处理' };
 const colors = { starting: 'bg-amber-400', done: 'bg-emerald-500', waiting: 'bg-orange-500', failed: 'bg-rose-500' };
