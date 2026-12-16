@@ -1,0 +1,98 @@
+import {
+  collectOccupiedPorts, detectConfiguredPortConflicts, findProjectIdentity, getEffectiveBindings
+} from '../../shared/portConflictPlanner.js';
+
+export const portRoles = [
+  { id: 'frontend', label: '前端端口', custom: 'customFrontendPort', detected: 'detectedFrontendPort', port: 'frontendPort' },
+  { id: 'backend', label: '后端端口', custom: 'customBackendPort', detected: 'detectedBackendPort', port: 'backendPort' }
+];
+export const invalidPortMessage = '端口号必须为 1–65535 的整数';
+
+export function parsePortDraft(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const number = Number(text);
+  return /^\d+$/.test(text) && number >= 1 && number <= 65535 ? number : undefined;
+}
+
+export function portDraftUpdates(item, draft) {
+  const updates = {};
+  for (const role of portRoles) {
+    if (!Object.hasOwn(draft, role.id)) continue;
+    const port = parsePortDraft(draft[role.id]);
+    if (port === undefined) throw new Error(invalidPortMessage);
+    const current = item[role.custom] ?? null;
+    if (port !== current && (current !== null || port !== (item[role.port] ?? item[role.detected]))) {
+      updates[role.custom] = port;
+    }
+  }
+  return updates;
+}
+
+export function previewPortDraft(item, draft) {
+  const preview = { ...item };
+  // hostPorts is a snapshot of the old projection. Keep only supplemental
+  // bindings that cannot be recomputed from the role and Compose metadata.
+  const described = new Set(getEffectiveBindings({ ...item, hostPorts: [] }).map(({ port }) => port));
+  preview.hostPorts = (item.hostPorts || []).filter((port) => !described.has(port));
+  for (const role of portRoles) {
+    if (!Object.hasOwn(draft, role.id)) continue;
+    const port = parsePortDraft(draft[role.id]);
+    if (port === undefined) continue;
+    preview[role.custom] = port;
+    if (port === null && item[role.custom] != null) preview[role.port] = item[role.detected] ?? null;
+  }
+  return preview;
+}
+
+export function bindingPorts(item) {
+  // New main-process projections include only actual bindings, including an
+  // empty array when nothing listens. Use the planner for legacy records.
+  return Array.isArray(item.hostPorts) ? item.hostPorts : [...new Set(getEffectiveBindings(item).map(({ port }) => port))];
+}
+
+export function formatPortPair(item) {
+  return [...new Set([item.frontendPort, item.backendPort].filter(Boolean))].map((port) => `:${port}`).join(' / ');
+}
+
+export function planScanPortConflicts(candidates, projects, portfolio) {
+  const editable = candidates.filter((item) => item.selected && item.kind === 'service' && !item.inLauncher);
+  const replaced = new Set(editable.map((item) => findProjectIdentity(portfolio, item)?.id).filter(Boolean));
+  const existing = collectOccupiedPorts(projects, portfolio, { excludeIds: replaced });
+  const planned = editable.map((item) => previewPortDraft(item, item.portDraft || {}));
+  const occupied = new Map(existing);
+  for (const [port, owners] of collectOccupiedPorts([], planned)) {
+    occupied.set(port, [...(occupied.get(port) || []), ...owners]);
+  }
+  const readOnly = candidates.filter((item) => item.selected && item.kind === 'service' && item.inLauncher)
+    .map((item) => ({ ...(projects.find((p) => p.id === item.linkedProjectId) || item), id: item.id, linkedProjectId: item.linkedProjectId }));
+  const byId = new Map([...planned, ...readOnly].map((item) => {
+    const conflicts = detectConfiguredPortConflicts(item, occupied);
+    const resolvable = !item.linkedProjectId && getEffectiveBindings(item).some(({ role, overridable }) =>
+      overridable && (conflicts.samePortConflict || conflicts[`${role}Conflicts`]?.length));
+    return [item.id, { ...conflicts, resolvable }];
+  }));
+  return { planned, existing, byId };
+}
+
+export async function importScanSelection(addBatch, chosen) {
+  const payload = chosen.map((item) => ({
+    kind: item.kind,
+    linkedProjectId: item.linkedProjectId || '',
+    name: item.name,
+    description: item.description || '',
+    tech: item.tech || 'Docker',
+    projectDir: item.projectDir || '',
+    composePath: item.composePath || '',
+    composeOverride: item.composeOverride || '',
+    launchMode: item.launchMode,
+    devCommand: item.devCommand || '',
+    appPath: item.appPath || '',
+    launchCommand: item.launchCommand || '',
+    githubUrl: item.githubUrl || '',
+    ...(item.kind === 'service' && !item.inLauncher ? portDraftUpdates(item, item.portDraft || {}) : {})
+  }));
+  const res = await addBatch(payload);
+  if (!(res && res?.success !== false)) throw new Error(res?.error || '批量导入失败');
+  return res;
+}

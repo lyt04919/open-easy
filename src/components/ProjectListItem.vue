@@ -78,14 +78,14 @@
             class="oil-btn text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer"
             :title="`打开 ${project.frontendUrl}`"
           >
-            <span>:{{ project.frontendPort }}</span>
+            <span v-if="formatPortPair(project)">{{ formatPortPair(project) }}</span>
             <ArrowUpRight :size="11" />
           </button>
           <span
-            v-else-if="project.frontendPort && !project.configMissing"
+            v-else-if="formatPortPair(project) && !project.configMissing"
             class="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 shrink-0"
           >
-            :{{ project.frontendPort }}
+            {{ formatPortPair(project) }}
           </span>
 
           <!-- Actionable Status Badges ONLY -->
@@ -261,6 +261,7 @@ import {
   MoreHorizontal
 } from 'lucide-vue-next';
 import TechIcon from './TechIcon.vue';
+import { formatPortPair } from '../utils/portConfiguration.js';
 import { getTechGradient } from '../utils/techPresets.js';
 
 const props = defineProps({

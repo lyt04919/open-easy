@@ -2476,7 +2476,7 @@ function setupIpc() {
     try {
       const item = store.getPortfolioItems().find((p) => p.id === id);
       const linked = store.getProjects().find((p) => p.id === item?.linkedProjectId);
-      const updated = item && store.updatePortfolioItem(id, trustedPortUpdates(updates, linked || { ...item, kind: item.kind || 'service' }));
+      const updated = item && store.updatePortfolioItem(id, trustedPortUpdates(updates, { ...item, ...linked, kind: item.kind || 'service' }));
       return { success: Boolean(updated), item: updated };
     } catch (err) {
       return { success: false, error: err.message };

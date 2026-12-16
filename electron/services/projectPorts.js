@@ -87,6 +87,16 @@ export function trustedPortUpdates(updates, previous = {}, { add = false } = {})
   const local = next.projectDir || next.composePath ? detectLocalProject(next.projectDir || path.dirname(next.composePath)) : {};
   if (next.kind === 'service' && clean.projectDir !== undefined && clean.composePath === undefined && clean.projectDir !== previous.projectDir) {
     clean.composePath = next.composePath = local.composePath || '';
+    if (clean.composeOverride === undefined) {
+      const choices = local.composeOverrides || [];
+      clean.composeOverride = next.composeOverride = choices.includes(previous.composeOverride) ? previous.composeOverride : choices[0] || '';
+    }
+    if (!next.composePath && previous.composePath && clean.launchMode === undefined) {
+      clean.launchMode = next.launchMode = 'local';
+    }
+    if (previous.projectType === 'compose' || previous.projectType === 'local') {
+      clean.projectType = next.projectType = next.composePath ? 'compose' : 'local';
+    }
   }
   const { projection } = inspectProjectPorts(next, local);
   clean.detectedFrontendPort = projection.detectedFrontendPort;

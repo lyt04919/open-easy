@@ -163,7 +163,7 @@ function normalizeGitHubKey(rawInput) {
 }
 
 const portFields = ['frontendPort', 'backendPort', 'customFrontendPort', 'customBackendPort', 'detectedFrontendPort', 'detectedBackendPort'];
-const authorityFields = [...portFields, 'frontendUrl', 'frontendUrlSource', 'projectDir', 'composePath', 'appPath', 'devCommand', 'composeOverride', 'launchMode', 'processMode', 'healthCheckUrl', 'readyTimeoutMs', 'middlewareServices'];
+const authorityFields = [...portFields, 'projectType', 'frontendUrl', 'frontendUrlSource', 'projectDir', 'composePath', 'appPath', 'devCommand', 'composeOverride', 'launchMode', 'processMode', 'healthCheckUrl', 'readyTimeoutMs', 'middlewareServices'];
 export const PORT_VALIDATION_ERROR = '端口号必须为 1–65535 的整数';
 
 export function validatePorts(updates) {

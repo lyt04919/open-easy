@@ -517,6 +517,16 @@
             />
           </div>
 
+          <PortConfiguration
+            v-if="form.kind === 'service'"
+            :key="item.id"
+            :item="item"
+            :projects="projects"
+            :portfolio-items="portfolioItems"
+            :linked="Boolean(item.linkedProjectId && !item.linkedMissing)"
+            :save="updates => saveConfig({ id: item.id, updates })"
+          />
+
           <div v-if="form.kind === 'service' && !item.linkedProjectId" class="grid grid-cols-2 gap-2.5">
             <div>
               <label class="block text-[11px] text-zinc-500 mb-1">启动命令</label>
@@ -536,7 +546,7 @@
                 @blur="commitField('frontendUrl')"
                 @keydown.enter="commitField('frontendUrl')"
                 type="text"
-                placeholder="http://localhost:3000"
+                placeholder="自动使用项目入口"
                 class="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 text-xs font-mono outline-none focus:border-emerald-500"
               />
             </div>
@@ -639,6 +649,7 @@
 
 <script setup>
 import LocalLaunchSettings from './LocalLaunchSettings.vue';
+import PortConfiguration from './PortConfiguration.vue';
 import { ref, computed, watch, nextTick } from 'vue';
 import {
   X,
@@ -669,6 +680,9 @@ import { renderMarkdownToHtml } from '../utils/markdownRenderer.js';
 
 const props = defineProps({
   item: { type: Object, required: true },
+  projects: { type: Array, default: () => [] },
+  portfolioItems: { type: Array, default: () => [] },
+  saveConfig: { type: Function, required: true },
   isStarting: { type: Boolean, default: false },
   isStopping: { type: Boolean, default: false }
 });
@@ -842,15 +856,17 @@ async function reselectMacApp() {
 
 async function reselectProjectDir() {
   if (!window.electronAPI?.pickPortfolioDirectory) return;
-  const res = await window.electronAPI.pickPortfolioDirectory();
-  if (!res || res.canceled || !res.dirPath) return;
-  form.value.projectDir = res.dirPath;
-  const updates = { projectDir: res.dirPath };
-  if (res.githubUrl && !props.item.githubUrl) {
-    form.value.githubUrl = res.githubUrl;
-    updates.githubUrl = res.githubUrl;
+  const id = props.item.id;
+  try {
+    const res = await window.electronAPI.pickPortfolioDirectory();
+    if (res?.error) throw new Error(res.error);
+    if (!res || res.canceled || !res.dirPath || props.item.id !== id) return;
+    const updates = { projectDir: res.dirPath };
+    if (res.githubUrl && !props.item.githubUrl) updates.githubUrl = res.githubUrl;
+    if (await props.saveConfig({ id, updates }) && props.item.id === id) syncFormFromItem(props.item);
+  } catch (err) {
+    emit('notify', { icon: '⚠️', msg: err.message || '无法重选项目目录' });
   }
-  emit('update-item', { id: props.item.id, updates });
 }
 
 async function fetchReadme({ silent = false, force = false } = {}) {

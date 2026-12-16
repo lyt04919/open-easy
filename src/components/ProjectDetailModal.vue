@@ -256,7 +256,7 @@
         <div v-if="activeTab === 'run'" class="space-y-2.5">
           <!-- Prominent At-a-Glance Entry URL Bar -->
           <div class="rounded-xl bg-zinc-50 dark:bg-zinc-800/60 border border-zinc-200/80 dark:border-zinc-700/70 px-3 py-2.5 space-y-2">
-            <div class="flex items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex items-center gap-2 min-w-0 flex-1">
                 <span
                   class="w-2 h-2 rounded-full shrink-0"
@@ -264,6 +264,7 @@
                 ></span>
                 <span class="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">访问地址</span>
                 <button
+                  v-if="displayEntryUrl"
                   @click="$emit('open-browser', displayEntryUrl)"
                   class="oil-btn text-[13px] font-mono font-semibold truncate text-left cursor-pointer"
                   :class="project.status === 'running'
@@ -273,10 +274,20 @@
                 >
                   {{ displayEntryUrl }}
                 </button>
+                <span v-else class="text-[11px] text-zinc-500 dark:text-zinc-400">未配置</span>
               </div>
 
-              <div class="flex items-center gap-1 shrink-0">
+              <div class="flex flex-wrap items-center gap-1">
                 <button
+                  v-if="project.backendPort && project.backendPort !== project.frontendPort"
+                  @click="copyText(`http://localhost:${project.backendPort}`, 'backend_url', '后端地址')"
+                  title="复制后端地址"
+                  class="oil-btn rounded-md bg-zinc-200/70 px-1.5 py-1 text-[11px] font-mono text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-700/70 dark:text-zinc-200 cursor-pointer"
+                >
+                  {{ copiedField === 'backend_url' ? '已复制后端' : `后端 :${project.backendPort}` }}
+                </button>
+                <button
+                  v-if="displayEntryUrl"
                   @click="copyText(displayEntryUrl, 'entry_url', '访问地址')"
                   class="oil-btn px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 flex items-center gap-1 cursor-pointer"
                   title="复制访问地址"
@@ -286,6 +297,7 @@
                   <span>{{ copiedField === 'entry_url' ? '已复制' : '复制' }}</span>
                 </button>
                 <button
+                  v-if="displayEntryUrl"
                   @click="handlePingRoute()"
                   :disabled="pinging"
                   class="oil-btn px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 hover:bg-zinc-100 dark:hover:bg-zinc-700 border border-zinc-200/80 dark:border-zinc-700 text-[11px] font-medium text-zinc-700 dark:text-zinc-200 cursor-pointer"
@@ -294,7 +306,7 @@
                   {{ pinging ? '探测中' : '探活' }}
                 </button>
                 <button
-                  @click="editingUrl = !editingUrl"
+                  @click="toggleUrlEditor"
                   class="oil-btn px-2 py-1 rounded-lg text-[11px] font-medium text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100 hover:bg-zinc-200/60 dark:hover:bg-zinc-700/60 cursor-pointer"
                 >
                   {{ editingUrl ? '收起' : '修改' }}
@@ -602,6 +614,16 @@
             />
           </div>
 
+          <PortConfiguration
+            v-if="project.projectType !== 'app'"
+            :key="project.id"
+            :item="project"
+            :projects="projects"
+            :portfolio-items="portfolioItems"
+            :save="updates => saveConfig({ id: project.id, updates })"
+            :restart="() => emit('restart-project', project)"
+          />
+
           <!-- Tags -->
           <div class="space-y-1.5">
             <span class="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">标签</span>
@@ -860,6 +882,7 @@
 
 <script setup>
 import LocalLaunchSettings from './LocalLaunchSettings.vue';
+import PortConfiguration from './PortConfiguration.vue';
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import {
   X,
@@ -902,6 +925,9 @@ import { isContainerRunning, maskUriPassword } from '../utils/runtimeUtils.js';
 
 const props = defineProps({
   project: { type: Object, default: null },
+  projects: { type: Array, default: () => [] },
+  portfolioItems: { type: Array, default: () => [] },
+  saveConfig: { type: Function, required: true },
   conflictInfo: { type: Object, default: null },
   conflictsList: { type: Array, default: () => [] },
   startingText: { type: String, default: '正在启动...' },
@@ -1176,9 +1202,11 @@ async function handleRunScript(script) {
 
 const customUrl = ref('');
 const editingUrl = ref(false);
-const displayEntryUrl = computed(
-  () => customUrl.value || props.project?.frontendUrl || `http://localhost:${props.project?.frontendPort || 3000}`
-);
+const localEntryUrl = computed(() => {
+  const port = props.project?.frontendPort ?? props.project?.backendPort;
+  return port ? `http://localhost:${port}` : '';
+});
+const displayEntryUrl = computed(() => props.project?.frontendUrl || localEntryUrl.value);
 const operating = ref(false);
 const operatingServices = ref({});
 const pinging = ref(false);
@@ -1213,12 +1241,17 @@ onUnmounted(() => {
   if (removeTimer) clearTimeout(removeTimer);
 });
 
+function toggleUrlEditor() {
+  if (!editingUrl.value) customUrl.value = displayEntryUrl.value;
+  editingUrl.value = !editingUrl.value;
+}
+
 function switchUrlMode(mode) {
   if (!props.project) return;
   if (mode === 'orb' && props.project.orbLocalUrl) {
     customUrl.value = props.project.orbLocalUrl;
   } else {
-    customUrl.value = `http://localhost:${props.project.frontendPort || 3000}`;
+    customUrl.value = localEntryUrl.value;
   }
   saveUrl();
 }
@@ -1231,10 +1264,10 @@ function saveUrl() {
 }
 
 async function handlePingRoute() {
-  if (!customUrl.value || !window.electronAPI?.pingRoute) return;
+  if (!displayEntryUrl.value || !window.electronAPI?.pingRoute) return;
   pinging.value = true;
   try {
-    const res = await window.electronAPI.pingRoute(customUrl.value);
+    const res = await window.electronAPI.pingRoute(displayEntryUrl.value);
     pingResult.value = res;
   } catch (err) {
     pingResult.value = { ok: false, error: err.message, latencyMs: 0 };
@@ -1444,7 +1477,7 @@ watch(
     if (newId !== oldId) {
       activeTab.value = mapLegacyTab(newTab);
       showLogs.value = newTab === 'logs' || Boolean(props.initialLogService);
-      customUrl.value = props.project.frontendUrl || `http://localhost:${props.project.frontendPort || 3000}`;
+      customUrl.value = displayEntryUrl.value;
       editingUrl.value = false;
       draftDevCommand.value = props.project.devCommand || '';
       editingCommand.value = !props.project.devCommand;
@@ -1464,9 +1497,9 @@ watch(
 );
 
 watch(
-  () => props.project?.frontendUrl,
+  displayEntryUrl,
   (val) => {
-    if (val && !editingUrl.value) {
+    if (!editingUrl.value) {
       customUrl.value = val;
     }
   }

@@ -57,14 +57,14 @@
             @click.stop="$emit('open-url', item.frontendUrl)"
             class="oil-btn text-[11px] font-mono font-medium text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-0.5 shrink-0 cursor-pointer"
           >
-            <span>:{{ item.frontendPort }}</span>
+            <span v-if="formatPortPair(item)">{{ formatPortPair(item) }}</span>
             <ArrowUpRight :size="11" />
           </button>
           <span
-            v-else-if="kind === 'service' && item.frontendPort && !item.pathMissing"
+            v-else-if="kind === 'service' && formatPortPair(item) && !item.pathMissing"
             class="text-[11px] font-mono text-zinc-500 dark:text-zinc-400 shrink-0"
           >
-            :{{ item.frontendPort }}
+            {{ formatPortPair(item) }}
           </span>
           <span
             v-else-if="kind === 'github' && item.repoMeta?.fullName"
@@ -230,6 +230,7 @@ import {
   MoreHorizontal
 } from 'lucide-vue-next';
 import TechIcon from './TechIcon.vue';
+import { formatPortPair } from '../utils/portConfiguration.js';
 import { getTechGradient } from '../utils/techPresets.js';
 
 const props = defineProps({
